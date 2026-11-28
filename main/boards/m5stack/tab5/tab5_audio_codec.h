@@ -1,0 +1,61 @@
+#ifndef _TAB5_AUDIO_CODEC_H
+#define _TAB5_AUDIO_CODEC_H
+
+#include <functional>
+
+#include "audio_codec.h"
+#include <esp_codec_dev.h>
+#include <esp_codec_dev_defaults.h>
+
+#include "tab5_audio_dsp.h"
+#include "tab5_usb_audio.h"
+
+
+class Tab5AudioCodec : public AudioCodec {
+private:
+    const audio_codec_data_if_t* data_if_ = nullptr;
+    const audio_codec_ctrl_if_t* out_ctrl_if_ = nullptr;
+    const audio_codec_if_t* out_codec_if_ = nullptr;
+    const audio_codec_ctrl_if_t* in_ctrl_if_ = nullptr;
+    const audio_codec_if_t* in_codec_if_ = nullptr;
+    const audio_codec_gpio_if_t* gpio_if_ = nullptr;
+
+    esp_codec_dev_handle_t output_dev_ = nullptr;
+    esp_codec_dev_handle_t input_dev_ = nullptr;
+
+    // 输出侧听感处理链（EQ + DRC + 软限幅），见 tab5_audio_dsp.h。
+    // 只在"用板载小喇叭"时启用；走 USB 音响时整链旁路，见 Write()。
+    Tab5AudioDsp dsp_;
+
+    // USB 音响（UAC 1.0）输出通道，见 tab5_usb_audio.h
+    Tab5UsbAudio usb_;
+
+    // 板载功放 SPK_EN 开关，由板级代码注入（PI4IOE1 P1，codec 类拿不到 io expander）
+    std::function<void(bool)> speaker_enable_cb_;
+
+    void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
+    void ConfigureEs8388AnalogStage();
+
+    virtual int Read(int16_t* dest, int samples) override;
+    virtual int Write(const int16_t* data, int samples) override;
+
+public:
+    Tab5AudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
+        gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
+        gpio_num_t pa_pin, uint8_t es8388_addr, uint8_t es7210_addr, bool input_reference);
+    virtual ~Tab5AudioCodec();
+
+    virtual void SetOutputVolume(int volume) override;
+    virtual void EnableInput(bool enable) override;
+    virtual void EnableOutput(bool enable) override;
+
+    // 板级注入：切板载功放（PI4IOE1 P1 = SPK_EN）。USB 音响接管输出时会被拉低，
+    // 避免"音响和板载喇叭一起响"。
+    void SetSpeakerEnableCallback(std::function<void(bool)> cb);
+
+    // 供调试/音效界面使用
+    Tab5AudioDsp& dsp() { return dsp_; }
+    Tab5UsbAudio& usb() { return usb_; }
+};
+
+#endif // _TAB5_AUDIO_CODEC_H

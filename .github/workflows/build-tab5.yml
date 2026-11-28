@@ -1,0 +1,113 @@
+name: Build Tab5 (audio patched)
+
+# 只编译 M5Stack Tab5 一个变体，用于验证音频改动（板载 DSP 链 + USB UAC 输出）。
+# 仓库自带的 build.yml 在碰到 main/idf_component.yml、main/CMakeLists.txt
+# 这类公共路径时会命中 common_changed 分支，一次拉 18 个代表性机型
+# （scripts/ci/representative-variants.json），对只改 Tab5 的场景太浪费。
+#
+# 用法：Actions → 左侧 "Build Tab5 (audio patched)" → Run workflow。
+# 产物：Artifacts → merged-binary-<rev>，解压即 merged-binary.bin，
+#       从 0x0 一次写入即可（esptool write-flash 0x0 merged-binary.bin）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: "Tab5 变体：m5stack-tab5 = P4 Rev < v3；m5stack-tab5-p4x = P4 Rev >= v3"
+        type: choice
+        options:
+          - m5stack-tab5
+          - m5stack-tab5-p4x
+        default: m5stack-tab5
+      language:
+        description: "固件语言（zh-CN 含中文界面与「你好小智」唤醒词）"
+        type: choice
+        options:
+          - zh-CN
+          - en-US
+        default: zh-CN
+      wake_word:
+        description: "唤醒词模型（留空则按语言自动选：zh-CN → wn9_nihaoxiaozhi_tts）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-tab5-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ inputs.variant }} (${{ inputs.language }})
+    runs-on: ubuntu-latest
+    container:
+      # 与仓库自己的 build.yml 保持一致，官方即在此镜像上编译。
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Show ESP-IDF version
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          idf.py --version || true
+          echo "IDF_PATH=$IDF_PATH"
+
+      - name: Build Tab5 variant
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.variant }}
+          LANGUAGE: ${{ inputs.language }}
+          WAKE_WORD: ${{ inputs.wake_word }}
+        run: |
+          set -euo pipefail
+          source "$IDF_PATH/export.sh"
+
+          OPTIONS=(--language "$LANGUAGE")
+          if [[ -n "${WAKE_WORD// }" ]]; then
+            OPTIONS+=(--wake-word "$WAKE_WORD")
+          fi
+
+          echo "::group::build.py $VARIANT ${OPTIONS[*]}"
+          python ./scripts/build.py "$VARIANT" "${OPTIONS[@]}"
+          echo "::endgroup::"
+
+      - name: Verify merged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l build/merged-binary.bin
+          # 镜像必须存在且非空；0x0 处应为空洞（全 FF），0x2000 起才是 bootloader。
+          test -s build/merged-binary.bin
+          echo "size=$(stat -c%s build/merged-binary.bin) bytes"
+          # 记录芯片 revision 门限，方便和手上的 Tab5 对照
+          if [[ -f sdkconfig ]]; then
+            grep -E '^CONFIG_ESP32P4_(SELECTS_REV_LESS_V3|REV_MIN)' sdkconfig || true
+          fi
+          if [[ -f dependencies.lock ]]; then
+            echo "--- audio / usb deps ---"
+            grep -E 'esp_audio_effects|usb_host_uac|esp_ae|usb:' dependencies.lock || true
+          fi
+
+      - name: Upload merged binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: merged-binary-${{ inputs.variant }}-${{ inputs.language }}
+          path: build/merged-binary.bin
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs-${{ inputs.variant }}
+          path: |
+            build/log/
+            build/*.log
+          if-no-files-found: ignore
+          retention-days: 7
