@@ -8,6 +8,13 @@ name: Build Tab5 (audio patched)
 # 用法：Actions → 左侧 "Build Tab5 (audio patched)" → Run workflow。
 # 产物：Artifacts → merged-binary-<rev>，解压即 merged-binary.bin，
 #       从 0x0 一次写入即可（esptool write-flash 0x0 merged-binary.bin）。
+#
+# 为什么不用 container: espressif/idf:release-v6.1（仓库自带 build.yml 的写法）：
+# 试过两次都失败在磁盘上。容器里 df 显示 `overlay 72G 70G 1.9G 98% /`，
+# 可用空间只有 1.9 GB，编到 1489/2329 时 lvgl 链接报
+# `riscv32-esp-elf-ar: ... No space left on device`。
+# 在容器里删 /opt/esp/idf/.git 不释放空间（只读下层只产生 whiteout），
+# 所以改为不用容器：先在 runner 上清出 ~40 GB，再浅克隆 IDF 并安装工具链。
 
 on:
   workflow_dispatch:
@@ -43,42 +50,51 @@ jobs:
   build:
     name: Build ${{ inputs.variant }} (${{ inputs.language }})
     runs-on: ubuntu-latest
-    container:
-      # 与仓库自己的 build.yml 保持一致，官方即在此镜像上编译。
-      image: espressif/idf:release-v6.1
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Show ESP-IDF version
-        shell: bash
-        run: |
-          source "$IDF_PATH/export.sh"
-          idf.py --version || true
-          echo "IDF_PATH=$IDF_PATH"
-
-      # espressif/idf 镜像很大，ubuntu-latest 的磁盘只有 ~14 GB。
-      # 第一次跑时在 942/2329 处就报 "Free space left: 89 MB"，
-      # 随后 riscv32-esp-elf-ar 写不下去直接失败（不是代码问题）。
-      # 这里删掉镜像里对编译无用的部分：IDF 的 .git 历史、examples、docs。
+      # 先把 ubuntu-latest 上预装但这里用不到的大件删掉，腾出磁盘给编译。
       - name: Free disk space
         shell: bash
         run: |
           set -euo pipefail
           echo "=== before ==="
           df -h /
-          du -sh /opt/esp/idf/.git /opt/esp/idf/examples /opt/esp/idf/docs \
-                 /opt/esp/tools /opt/esp/python_env 2>/dev/null || true
-
-          rm -rf /opt/esp/idf/.git
-          rm -rf /opt/esp/idf/examples
-          rm -rf /opt/esp/idf/docs
-          rm -rf /opt/esp/idf/tools/unit-test-app
-          rm -rf /root/.cache /root/.espressif/dist
-          rm -rf /var/lib/apt/lists/* 2>/dev/null || true
-
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /opt/hostedtoolcache/go
+          sudo rm -rf /opt/hostedtoolcache/PyPy
+          sudo rm -rf /opt/hostedtoolcache/Ruby
+          sudo rm -rf /opt/hostedtoolcache/node
+          sudo rm -rf /usr/local/lib/node_modules
+          sudo apt-get clean
           echo "=== after ==="
           df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # release/v6.1 与仓库 .github/workflows/build.yml 的镜像标签一致。
+      # 只装 esp32p4 一个 target 的工具链，省一半下载量与磁盘。
+      - name: Install ESP-IDF v6.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 -b release/v6.1 https://github.com/espressif/esp-idf.git "$HOME/esp/esp-idf"
+          cd "$HOME/esp/esp-idf"
+          # 浅克隆不带子模块，mbedtls/lwip/openthread 等都在子模块里，必须拉。
+          git submodule update --init --recursive --depth 1
+          ./install.sh esp32p4
+          echo "IDF_PATH=$HOME/esp/esp-idf" >> "$GITHUB_ENV"
+          df -h /
+
+      - name: Show ESP-IDF version
+        shell: bash
+        run: |
+          source "$HOME/esp/esp-idf/export.sh"
+          idf.py --version || true
+          echo "IDF_PATH=$IDF_PATH"
 
       - name: Build Tab5 variant
         shell: bash
@@ -93,7 +109,7 @@ jobs:
           WAKE_WORD: ${{ inputs.wake_word }}
         run: |
           set -euo pipefail
-          source "$IDF_PATH/export.sh"
+          source "$HOME/esp/esp-idf/export.sh"
 
           OPTIONS=(--name "$VARIANT" --language "$LANGUAGE")
           if [[ -n "${WAKE_WORD// }" ]]; then
@@ -103,6 +119,7 @@ jobs:
           echo "::group::build.py $BOARD ${OPTIONS[*]}"
           python ./scripts/build.py "$BOARD" "${OPTIONS[@]}"
           echo "::endgroup::"
+          df -h /
 
       - name: Verify merged binary
         shell: bash
@@ -112,7 +129,8 @@ jobs:
           # 镜像必须存在且非空；0x0 处应为空洞（全 FF），0x2000 起才是 bootloader。
           test -s build/merged-binary.bin
           echo "size=$(stat -c%s build/merged-binary.bin) bytes"
-          # 记录芯片 revision 门限，方便和手上的 Tab5 对照
+          echo "sha256=$(sha256sum build/merged-binary.bin | cut -d' ' -f1)"
+          # 记录芯片 revision 门限，方便和手上的 Tab5（Rev v1.3）对照
           if [[ -f sdkconfig ]]; then
             grep -E '^CONFIG_ESP32P4_(SELECTS_REV_LESS_V3|REV_MIN)' sdkconfig || true
           fi
