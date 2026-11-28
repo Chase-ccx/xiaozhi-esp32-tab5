@@ -57,6 +57,29 @@ jobs:
           idf.py --version || true
           echo "IDF_PATH=$IDF_PATH"
 
+      # espressif/idf 镜像很大，ubuntu-latest 的磁盘只有 ~14 GB。
+      # 第一次跑时在 942/2329 处就报 "Free space left: 89 MB"，
+      # 随后 riscv32-esp-elf-ar 写不下去直接失败（不是代码问题）。
+      # 这里删掉镜像里对编译无用的部分：IDF 的 .git 历史、examples、docs。
+      - name: Free disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== before ==="
+          df -h /
+          du -sh /opt/esp/idf/.git /opt/esp/idf/examples /opt/esp/idf/docs \
+                 /opt/esp/tools /opt/esp/python_env 2>/dev/null || true
+
+          rm -rf /opt/esp/idf/.git
+          rm -rf /opt/esp/idf/examples
+          rm -rf /opt/esp/idf/docs
+          rm -rf /opt/esp/idf/tools/unit-test-app
+          rm -rf /root/.cache /root/.espressif/dist
+          rm -rf /var/lib/apt/lists/* 2>/dev/null || true
+
+          echo "=== after ==="
+          df -h /
+
       - name: Build Tab5 variant
         shell: bash
         env:
