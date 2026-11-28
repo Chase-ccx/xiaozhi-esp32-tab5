@@ -252,6 +252,7 @@ void Tab5UsbAudio::DriverCallback(uint8_t addr, uint8_t iface_num,
         ESP_LOGI(TAG, "UAC speaker interface connected: addr=%d iface=%d", addr, iface_num);
     } else if (event == UAC_HOST_DRIVER_EVENT_RX_CONNECTED) {
         ESP_LOGI(TAG, "UAC mic interface connected (ignored): addr=%d iface=%d", addr, iface_num);
+        return;  // 麦克风方向不入队，避免先拿 mic 的 iface 去当喇叭打开
     } else {
         return;
     }

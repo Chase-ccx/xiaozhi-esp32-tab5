@@ -1,0 +1,34 @@
+## IDF Component Manager Manifest File
+## TAB5 PATCH: vendored copy of espressif/usb_host_uac 1.5.0 with two fixes in
+## uac_host.c descriptor parsing (B&O Beosound A1 2nd gen compatibility):
+##   1. alternate-setting parsing stops at the next interface descriptor;
+##   2. UAC_CS_ENDPOINT no longer terminates parsing before the standard
+##      endpoint descriptor, so ep_mps is populated for devices that put
+##      AS_ENDPOINT before the endpoint descriptor.
+version: "1.5.0"
+description: USB Host UAC driver (Tab5 patched)
+url: https://github.com/espressif/esp-usb/tree/master/host/class/uac/usb_host_uac
+issues: "https://github.com/espressif/esp-usb/issues"
+repository: "https://github.com/espressif/esp-usb.git"
+repository_info:
+  path: "host/class/uac/usb_host_uac"
+dependencies:
+  idf: ">=5.0"
+  cmake_utilities: "0.5.*"
+  usb:
+    version: "^1.0.0"
+    public: true
+    rules:
+      - if: "idf_version >=6.0"
+      - if: target not in ["linux"]
+targets:
+  - esp32s2
+  - esp32s3
+  - esp32s31
+  - esp32p4
+  - esp32h4
+  - linux
+files:
+  exclude:
+    - "test_app"
+    - "host_test"

@@ -161,9 +161,11 @@ dependencies:
 
   # USB Host UAC 1.0 音频类驱动，Tab5 用它把音频输出到外接 USB 音响
   # （B&O Beosound A1 二代实测为 UAC 1.0: 48kHz/16bit/2ch）。
-  # 组件自身会拉入 cmake_utilities 与 (IDF>=6.0 时) public 的 usb 组件。
+  # 用本地补丁副本：上游 1.5.0 的描述符解析在「class-specific AS_ENDPOINT 位于
+  # 标准 endpoint 描述符之前」的设备上会提前退出，导致 ep_mps = 0 而无法 start。
   espressif/usb_host_uac:
     version: ^1.5.0
+    override_path: "../patched/usb_host_uac"
     rules:
     - if: target in [esp32p4] && $CONFIG{BOARD_TYPE_M5STACK_CORE_TAB5} == True
 
