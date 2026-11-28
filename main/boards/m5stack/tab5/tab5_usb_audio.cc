@@ -163,7 +163,11 @@ void Tab5UsbAudio::DriverCallback(uint8_t addr, uint8_t iface_num,
     }
     // 只关心"喇叭方向"。RX_CONNECTED 是麦克风方向，A1 会同时上报两个逻辑设备，
     // 我们不用它的麦（板载 ES7210 双麦 + AEC 更稳）。
-    if (event != UAC_HOST_DRIVER_EVENT_TX_CONNECTED) {
+    if (event == UAC_HOST_DRIVER_EVENT_TX_CONNECTED) {
+        ESP_LOGI(TAG, "UAC speaker interface connected: addr=%d iface=%d", addr, iface_num);
+    } else if (event == UAC_HOST_DRIVER_EVENT_RX_CONNECTED) {
+        ESP_LOGI(TAG, "UAC mic interface connected (ignored): addr=%d iface=%d", addr, iface_num);
+    } else {
         return;
     }
     Event evt = {.addr = addr, .iface_num = iface_num, .kind = 0};
