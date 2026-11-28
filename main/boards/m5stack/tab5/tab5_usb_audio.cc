@@ -1,5 +1,6 @@
 #include "tab5_usb_audio.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include <esp_log.h>
@@ -33,6 +34,63 @@ static constexpr uint32_t kWriteTimeoutMs = 200;
 
 // 探测设备时的首选采样率顺序（小智侧是 24kHz，优先 48k 上采）
 static constexpr uint32_t kPreferredRates[] = {48000, 44100, 32000, 24000, 16000};
+
+// ---------------------------------------------------------------------------
+// 调试辅助：把每个接入的 USB 设备的设备/配置描述符原样 dump 出来。
+//
+// 背景：A1 插到 Tab5 上被 hub 驱动按 bDeviceClass=0x09 判成 Hub，且 uac-host
+// 在它的配置描述符里找不到音频接口；而 Windows（C-to-C 直连）看到的是
+// DevClass_00 复合设备 + 音频接口 + 2 个 HID。两边完全对不上，需要真相。
+// 这里注册一个独立的 usb_host client，设备接入时读取真实描述符并打印。
+// ---------------------------------------------------------------------------
+namespace {
+
+usb_host_client_handle_t s_dbg_client = nullptr;
+QueueHandle_t s_dbg_queue = nullptr;
+
+void DebugClientEvent(const usb_host_client_event_msg_t* event_msg, void* /*arg*/) {
+    if (event_msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+        uint8_t addr = event_msg->new_dev.address;
+        if (s_dbg_queue != nullptr) {
+            xQueueSend(s_dbg_queue, &addr, 0);
+        }
+    }
+}
+
+void DebugDumpDevice(uint8_t addr) {
+    usb_device_handle_t dev = nullptr;
+    esp_err_t err = usb_host_device_open(s_dbg_client, addr, &dev);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "[dbg] open addr=%d failed: %s", addr, esp_err_to_name(err));
+        return;
+    }
+    const usb_device_desc_t* dd = nullptr;
+    if (usb_host_get_device_descriptor(dev, &dd) == ESP_OK && dd != nullptr) {
+        ESP_LOGI(TAG, "[dbg] addr=%d VID=0x%04X PID=0x%04X bcdUSB=0x%04X class=0x%02X sub=0x%02X prot=0x%02X cfgs=%d",
+                 addr, dd->idVendor, dd->idProduct, dd->bcdUSB,
+                 dd->bDeviceClass, dd->bDeviceSubClass, dd->bDeviceProtocol,
+                 dd->bNumConfigurations);
+    }
+    const usb_config_desc_t* cfg = nullptr;
+    if (usb_host_get_active_config_descriptor(dev, &cfg) == ESP_OK && cfg != nullptr) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(cfg);
+        const int total = cfg->wTotalLength;
+        ESP_LOGI(TAG, "[dbg] addr=%d config descriptor: %d bytes", addr, total);
+        for (int off = 0; off < total; off += 32) {
+            char line[3 * 32 + 1];
+            int pos = 0;
+            const int n = (total - off < 32) ? (total - off) : 32;
+            for (int i = 0; i < n; ++i) {
+                pos += snprintf(line + pos, sizeof(line) - pos, "%02X ", p[off + i]);
+            }
+            line[pos > 0 ? pos - 1 : 0] = '\0';
+            ESP_LOGI(TAG, "[dbg] cfg+%04X: %s", off, line);
+        }
+    }
+    usb_host_device_close(s_dbg_client, dev);
+}
+
+}  // namespace
 
 Tab5UsbAudio::~Tab5UsbAudio() {
     Stop();
@@ -109,9 +167,36 @@ void Tab5UsbAudio::HostTask() {
     }
     xSemaphoreGive(host_ready_);
 
+    // 调试 client：接入设备的描述符 dump（见上方 namespace 注释）
+    s_dbg_queue = xQueueCreate(4, sizeof(uint8_t));
+    if (s_dbg_queue != nullptr) {
+        usb_host_client_config_t dbg_cfg = {
+            .is_synchronous = false,
+            .max_num_event_msg = 8,
+            // 注意：不显式初始化 flags —— 该字段是 esp-usb 较新版本才加的，
+            // 跳过它（自动零初始化）可以同时兼容新旧版本的组件。
+            .async = {
+                .client_event_callback = DebugClientEvent,
+                .callback_arg = nullptr,
+            },
+        };
+        if (usb_host_client_register(&dbg_cfg, &s_dbg_client) == ESP_OK) {
+            ESP_LOGI(TAG, "Debug descriptor client registered");
+        } else {
+            ESP_LOGW(TAG, "Debug client not registered");
+        }
+    }
+
     while (true) {
         uint32_t event_flags = 0;
         usb_host_lib_handle_events(portMAX_DELAY, &event_flags);
+        if (s_dbg_client != nullptr) {
+            usb_host_client_handle_events(s_dbg_client, 0);
+            uint8_t dbg_addr = 0;
+            while (xQueueReceive(s_dbg_queue, &dbg_addr, 0) == pdTRUE) {
+                DebugDumpDevice(dbg_addr);
+            }
+        }
         if (event_flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
             usb_host_device_free_all();
         }
