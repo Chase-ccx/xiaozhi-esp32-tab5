@@ -60,6 +60,11 @@ jobs:
       - name: Build Tab5 variant
         shell: bash
         env:
+          # build.py 的第一个位置参数是**板型目录**（manufacturer/type，
+          # 即 main/boards/ 下的相对路径），变体名用 --name 传。
+          # m5stack/tab5/config.json 里两个 builds 的 name 分别是
+          # m5stack-tab5 与 m5stack-tab5-p4x。
+          BOARD: m5stack/tab5
           VARIANT: ${{ inputs.variant }}
           LANGUAGE: ${{ inputs.language }}
           WAKE_WORD: ${{ inputs.wake_word }}
@@ -67,13 +72,13 @@ jobs:
           set -euo pipefail
           source "$IDF_PATH/export.sh"
 
-          OPTIONS=(--language "$LANGUAGE")
+          OPTIONS=(--name "$VARIANT" --language "$LANGUAGE")
           if [[ -n "${WAKE_WORD// }" ]]; then
             OPTIONS+=(--wake-word "$WAKE_WORD")
           fi
 
-          echo "::group::build.py $VARIANT ${OPTIONS[*]}"
-          python ./scripts/build.py "$VARIANT" "${OPTIONS[@]}"
+          echo "::group::build.py $BOARD ${OPTIONS[*]}"
+          python ./scripts/build.py "$BOARD" "${OPTIONS[@]}"
           echo "::endgroup::"
 
       - name: Verify merged binary
