@@ -5,6 +5,7 @@
 
 #include <esp_log.h>
 #include <esp_err.h>
+#include <esp_timer.h>
 
 #include "usb/usb_host.h"
 
@@ -19,7 +20,12 @@
 //   2) Write() 里把大块切成 <= kMaxChunkBytes 的小块再提交（见下）。
 // 小智一帧是 60ms，48k 双声道展开后是 11520 字节，超过初版的 8192，
 // 这就是初版"插上音响完全没声音"的根因。
-static constexpr uint32_t kRingBufferBytes = 16384;
+// 本机实测：小智一帧 60ms，48k 双声道展开后是 11520 字节。环只给 16384 B 时，
+// 生产者每 60ms 一次突发、消费者每毫秒抽 192 B，环几乎每次都被抽干，任何一次
+// 网络/解码抖动（哪怕 10ms）都会让 UAC 驱动的 URB 提交失败 → 可听的断续。
+// 给到 32768 B（约 170ms）纯粹是"容错容量"，不增加常态延迟：环里有多少数据由
+// 生产者决定，容量只决定能扛多大的抖动尖峰。
+static constexpr uint32_t kRingBufferBytes = 32768;
 
 // 环里数据降到这个水位以下时，驱动会发一次 TX_DONE 事件（我们不用它，仅留档）。
 // 必须 < kRingBufferBytes。
@@ -540,12 +546,27 @@ int Tab5UsbAudio::Write(const int16_t* mono, int frames, int src_rate) {
                 ESP_LOGW(TAG, "UAC device gone during write");
                 active_ = false;
             } else {
+                write_fail_count_++;
                 ESP_LOGW(TAG, "uac_host_device_write failed at %u/%u: %s",
                          (unsigned)offset, (unsigned)total_bytes, esp_err_to_name(ret));
             }
             return -1;
         }
         offset += chunk;
+    }
+
+    // 每 5 秒一行统计：0 失败 + 用户仍听到断续 => 问题不在写入侧。
+    write_ok_frames_ += out_frames;
+    const int64_t now_us = esp_timer_get_time();
+    if (stats_last_us_ == 0) {
+        stats_last_us_ = now_us;
+    } else if (now_us - stats_last_us_ >= 5 * 1000 * 1000) {
+        ESP_LOGI(TAG, "USB audio stats: %u frames sent, %u write failures in %lld ms",
+                 (unsigned)write_ok_frames_, (unsigned)write_fail_count_,
+                 (long long)((now_us - stats_last_us_) / 1000));
+        write_ok_frames_ = 0;
+        write_fail_count_ = 0;
+        stats_last_us_ = now_us;
     }
     return (int)out_frames;
 }

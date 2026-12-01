@@ -109,6 +109,14 @@ private:
 
     std::function<void(bool)> speaker_cb_;
     bool speaker_attached_ = false;
+
+    // 诊断：每 5 秒打一行统计，用来区分"断续"来自写入侧还是 USB 侧。
+    // write_fail = uac_host_device_write 返回错误（环满/掉线）；
+    // 若这里 0 失败但仍能听到断续，问题在驱动 URB 提交（见 patched/uac_host.c 的
+    // TX underrun 日志）或更上游的网络/解码。
+    uint32_t write_fail_count_ = 0;
+    uint32_t write_ok_frames_ = 0;
+    int64_t stats_last_us_ = 0;
 };
 
 #endif  // _TAB5_USB_AUDIO_H

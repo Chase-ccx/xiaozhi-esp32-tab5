@@ -1274,6 +1274,12 @@ static uint32_t _uac_fill_tx_xfer_packets(uac_iface_t *iface, usb_transfer_t *xf
     return total;
 }
 
+// TAB5 PATCH: diagnostic counter for TX underruns.
+// When the ring buffer holds less data than one URB, the driver cannot submit the
+// transfer and the device hears a gap. Upstream returns the URB silently, which makes
+// "audio stutters" impossible to attribute. Count and log them (rate limited).
+static uint32_t s_tx_underrun_count = 0;
+
 static void stream_tx_xfer_submit(usb_transfer_t *out_xfer)
 {
     uac_iface_t *iface = out_xfer->context;
@@ -1308,6 +1314,12 @@ static void stream_tx_xfer_submit(usb_transfer_t *out_xfer)
         // Not enough data — restore accumulator so next attempt is consistent.
         iface->packet_frac_accum = saved_accum;
         xSemaphoreGive(iface->ringbuf_mutex);
+        // TAB5 PATCH: the device will hear a gap here. Log it, at most once per 100 events.
+        s_tx_underrun_count++;
+        if ((s_tx_underrun_count % 100) == 1) {
+            ESP_LOGW(TAG, "TX underrun #%" PRIu32 ": ring has %zu B, one URB needs %" PRIu32 " B",
+                     s_tx_underrun_count, data_len, urb_size);
+        }
         // add the transfer to free list
         UAC_ENTER_CRITICAL();
         for (int i = 0; i < iface->xfer_num; i++) {
