@@ -675,7 +675,9 @@ public:
     }
 
     virtual Backlight* GetBacklight() override {
-        static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT);
+        // 这块 ST7123 屏的背光升压在占空比 60% 以上就基本饱和，
+        // 线性占空比会让 60%/80%/100% 看起来一样亮，所以走 gamma 2.2 校正。
+        static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT, 25000, 2.2f);
         return &backlight;
     }
 

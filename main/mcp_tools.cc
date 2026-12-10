@@ -277,7 +277,10 @@ void McpServer::AddCommonTools() {
 
     auto backlight = board.GetBacklight();
     if (backlight) {
-        AddTool("self.screen.set_brightness", "Set the brightness of the screen.",
+        AddTool("self.screen.set_brightness",
+                "Set the screen brightness as a percentage. 0 = darkest, 50 = medium, "
+                "100 = brightest. Pass the number the user said verbatim (用户说 80% -> "
+                "brightness=80); never scale it down to a 0-10 range.",
                 PropertyList({Property("brightness", kPropertyTypeInteger, 0, 100)}),
                 [backlight](const PropertyList& properties) -> ReturnValue {
                     uint8_t brightness =

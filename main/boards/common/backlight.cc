@@ -1,6 +1,8 @@
 #include "backlight.h"
 #include "settings.h"
 
+#include <cmath>
+
 #include <esp_log.h>
 #include <driver/ledc.h>
 
@@ -81,7 +83,8 @@ void Backlight::OnTransitionTimer() {
     }
 }
 
-PwmBacklight::PwmBacklight(gpio_num_t pin, bool output_invert, uint32_t freq_hz) : Backlight() {
+PwmBacklight::PwmBacklight(gpio_num_t pin, bool output_invert, uint32_t freq_hz, float gamma)
+    : Backlight(), gamma_(gamma > 0.0f ? gamma : 1.0f) {
     const ledc_timer_config_t backlight_timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .duty_resolution = LEDC_TIMER_10_BIT,
@@ -114,7 +117,19 @@ PwmBacklight::~PwmBacklight() {
 
 void PwmBacklight::SetBrightnessImpl(uint8_t brightness) {
     // LEDC resolution set to 10bits, thus: 100% = 1023
-    uint32_t duty_cycle = (1023 * brightness) / 100;
+    // 人眼对亮度近似按 gamma 2.2 感知：直接把百分比当占空比用时，
+    // 60%~100% 全是"差不多亮"，而 20%~50% 又挤在一起。
+    // 按 (pct/100)^gamma 下发占空比，肉眼看才是等距的。
+    uint32_t duty_cycle;
+    if (gamma_ == 1.0f) {
+        duty_cycle = (1023 * brightness) / 100;
+    } else {
+        float norm = static_cast<float>(brightness) / 100.0f;
+        duty_cycle = static_cast<uint32_t>(powf(norm, gamma_) * 1023.0f + 0.5f);
+        if (brightness > 0 && duty_cycle == 0) {
+            duty_cycle = 1;  // 1% 也要亮，避免"设了但全黑"
+        }
+    }
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty_cycle);
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }

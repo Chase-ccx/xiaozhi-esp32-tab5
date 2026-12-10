@@ -29,8 +29,14 @@ protected:
 
 class PwmBacklight : public Backlight {
 public:
-    PwmBacklight(gpio_num_t pin, bool output_invert = false, uint32_t freq_hz = 25000);
+    // gamma: 亮度百分比 -> PWM 占空比的伽马。默认 1.0 保持各板原有线性行为；
+    // 面板 LED 驱动在 60% 以上会饱和的板子传 2.x，让 0~100% 在肉眼上分布均匀。
+    PwmBacklight(gpio_num_t pin, bool output_invert = false, uint32_t freq_hz = 25000,
+                 float gamma = 1.0f);
     ~PwmBacklight();
 
     void SetBrightnessImpl(uint8_t brightness) override;
+
+private:
+    float gamma_ = 1.0f;
 };
