@@ -393,6 +393,81 @@ NeteaseAccount::Poll NeteaseAccount::PollQrLogin() {
     return Poll::kWaiting;
 }
 
+bool NeteaseAccount::SetCookie(const std::string& cookie, std::string* error) {
+    auto fail = [error](const char* why) {
+        if (error != nullptr) {
+            *error = why;
+        }
+        return false;
+    };
+
+    std::string trimmed;
+    trimmed.reserve(cookie.size());
+    for (char ch : cookie) {
+        if (ch == '\r' || ch == '\n' || ch == '\t' || ch == '"' || ch == '\'') {
+            continue;
+        }
+        trimmed.push_back(ch);
+    }
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == ';')) {
+        trimmed.erase(trimmed.begin());
+    }
+    if (trimmed.find("MUSIC_U=") == std::string::npos) {
+        return fail("这段内容里没有 MUSIC_U，请从浏览器里整段复制 cookie");
+    }
+    if (trimmed.size() > 4096) {
+        return fail("cookie 太长");
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return fail("没有网络");
+    }
+    auto http = network->CreateHttp(3);
+    if (!http) {
+        return fail("创建 HTTP 客户端失败");
+    }
+    http->SetTimeout(10000);
+    http->SetHeader("User-Agent", kUserAgent);
+    http->SetHeader("Referer", kReferer);
+    http->SetHeader("Cookie", trimmed);
+    if (auto opened = http->Open("GET", "https://music.163.com/api/nuser/account/get"); !opened) {
+        http->Close();
+        return fail("连不上网易云");
+    }
+
+    std::string body;
+    char buf[512];
+    while (body.size() < 64 * 1024) {
+        auto read = http->Read(buf, sizeof(buf));
+        if (!read || *read <= 0) {
+            break;
+        }
+        body.append(buf, static_cast<size_t>(*read));
+    }
+    http->Close();
+
+    CJsonPtr root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    const cJSON* account = root ? cJSON_GetObjectItem(root.get(), "account") : nullptr;
+    const int uid = cJSON_IsObject(account) ? JsonInt(account, "id", 0) : 0;
+    if (uid <= 0) {
+        ESP_LOGW(TAG, "cookie rejected, body=%.200s", body.c_str());
+        return fail("cookie 无效或已过期，请重新复制");
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cookie_ = trimmed;
+        uid_ = std::to_string(uid);
+        state_ = State::kLoggedIn;
+        login_key_.clear();
+        error_.clear();
+        SaveCookieLocked();
+    }
+    ESP_LOGI(TAG, "cookie accepted, uid=%d", uid);
+    return true;
+}
+
 void NeteaseAccount::Logout() {
     {
         std::lock_guard<std::mutex> lock(mutex_);

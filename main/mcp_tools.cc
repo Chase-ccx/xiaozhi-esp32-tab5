@@ -380,6 +380,20 @@ void McpServer::AddCommonTools() {
                 return "Now playing: " + player.GetCurrentTitle();
             });
 
+    AddTool("self.netease.set_cookie",
+            "Log the device in to NetEase Cloud Music by pasting a raw browser cookie "
+            "(must contain MUSIC_U). Only use this when the user explicitly pastes a cookie; "
+            "the normal way to log in is self.netease.login (scan the QR code on the screen).",
+            PropertyList({Property("cookie", kPropertyTypeString).SetMaxLength(4096)}),
+            [](const PropertyList& properties) -> ToolResult {
+                std::string error;
+                if (!NeteaseAccount::Get().SetCookie(properties["cookie"].value<std::string>(),
+                                                    &error)) {
+                    return std::unexpected(error);
+                }
+                return std::string("网易云已经登录：") + NeteaseAccount::Get().Describe();
+            });
+
     AddTool("self.music.control",
             "Control the music playing on this device. action is one of: pause, resume, next, "
             "previous, stop, status. Use status when the user asks what is playing right now.",

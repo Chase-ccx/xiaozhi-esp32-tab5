@@ -35,6 +35,9 @@ public:
 
     bool HasCookie();
 
+    // 用一段手动粘贴的 cookie 登录（扫码链路不通时的兜底），会先校验 MUSIC_U 是否有效
+    bool SetCookie(const std::string& cookie, std::string* error);
+
     // 启动扫码登录：拿 unikey、把二维码画到屏幕上、起后台任务轮询。
     // 返回 false 表示启动失败（原因见 last_error）。
     bool StartQrLogin();
