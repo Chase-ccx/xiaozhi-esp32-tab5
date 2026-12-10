@@ -31,6 +31,13 @@ constexpr int kTopUpTarget = 16 * 1024;    // 缓冲低于该值就补数据
 constexpr int kTaskStackSize = 12288;
 constexpr int kTaskPriority = 4;
 constexpr int kMaxBytesWithoutFrame = 128 * 1024;  // 这么久还解不出帧就认为不是 MP3
+
+// 堆完整性哨兵：谁写坏了 tlsf 元数据，这里当场记下作案地点
+void CheckHeap(const char* where) {
+    if (!heap_caps_check_integrity_all(true)) {
+        ESP_LOGE(TAG, "!! heap integrity broken at %s", where);
+    }
+}
 constexpr int kCoverPixels = 480;                  // 封面解码上限（正方形）
 
 constexpr char kUserAgent[] =
@@ -973,10 +980,11 @@ void MusicPlayer::Run(TaskContext* context) {
         }
 
         mp3_buffer = static_cast<uint8_t*>(heap_caps_malloc(kMp3BufferSize, MALLOC_CAP_SPIRAM));
-        pcm_buffer = static_cast<int16_t*>(
-            heap_caps_malloc(MAX_NCHAN * MAX_NSAMP * sizeof(int16_t), MALLOC_CAP_INTERNAL));
+        // PCM 输出放静态缓冲：省一次内部分配，也留出余量兜住解码器偶发越界
+        static int16_t s_pcm_buffer[MAX_NCHAN * MAX_NSAMP + 2048];
+        pcm_buffer = s_pcm_buffer;
         decoder = MP3InitDecoder();
-        if (mp3_buffer == nullptr || pcm_buffer == nullptr || decoder == nullptr) {
+        if (mp3_buffer == nullptr || decoder == nullptr) {
             SetError("内存不足");
             http->Close();
             break;
@@ -986,7 +994,9 @@ void MusicPlayer::Run(TaskContext* context) {
             display->ShowNotification(GetCurrentTitle());
         }
         // 音频流已经连上了，边缓冲边把封面和歌词抓下来
+        CheckHeap("before artwork");
         FetchArtworkAndLyric(context->track);
+        CheckHeap("after artwork");
 
         int bytes_left = 0;
         uint8_t* read_ptr = mp3_buffer;
@@ -1051,6 +1061,11 @@ void MusicPlayer::Run(TaskContext* context) {
             uint8_t* decode_ptr = read_ptr;
             int decode_left = bytes_left;
             const int result = MP3Decode(decoder, &decode_ptr, &decode_left, pcm_buffer, 0);
+            static int s_heap_probe = 0;
+            if (s_heap_probe < 5) {
+                ++s_heap_probe;
+                CheckHeap("mp3 decode");
+            }
             const int consumed = bytes_left - decode_left;
             read_ptr = decode_ptr;
             bytes_left = decode_left;
@@ -1162,9 +1177,7 @@ void MusicPlayer::Run(TaskContext* context) {
     if (mp3_buffer != nullptr) {
         heap_caps_free(mp3_buffer);
     }
-    if (pcm_buffer != nullptr) {
-        heap_caps_free(pcm_buffer);
-    }
+    pcm_buffer = nullptr;  // 静态缓冲，不需要释放
 
     active_.store(false);
     paused_.store(false);

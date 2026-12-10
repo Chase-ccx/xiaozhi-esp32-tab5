@@ -110,14 +110,27 @@ void LoginTaskEntry(void* arg) {
     int outcome = 0;  // 0 超时 1 成功 2 过期
     int polls = 0;
     int refreshes = 0;
+    bool scanned_notified = false;
     constexpr int kMaxQrRefreshes = 3;  // key 很短命，过期就自动换一张，别让用户重来
     for (int i = 0; i < kPollMaxTries && qr_url != nullptr; ++i) {
-        vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
+        // 扫过之后大概率马上确认，把轮询间隔压短，别让用户以为卡住了
+        vTaskDelay(pdMS_TO_TICKS(scanned_notified ? 500 : kPollIntervalMs));
         ++polls;
         auto result = NeteaseAccount::Get().PollQrLogin();
         if (result == NeteaseAccount::Poll::kConfirmed) {
             outcome = 1;
             break;
+        }
+        if (result == NeteaseAccount::Poll::kScanned) {
+            if (!scanned_notified) {
+                scanned_notified = true;
+                ESP_LOGI(TAG, "qr scanned, waiting for confirm");
+                if (display != nullptr) {
+                    display->ShowQrCode("登录网易云音乐", "已扫码，请在手机上点「确认登录」",
+                                        qr_url->c_str());
+                }
+            }
+            continue;
         }
         if (result == NeteaseAccount::Poll::kExpired) {
             std::string fresh;
@@ -275,7 +288,7 @@ bool NeteaseAccount::RefreshQrKey(std::string* qr_url) {
     }
 
     *qr_url = "https://music.163.com/login?codekey=" + key;
-    ESP_LOGI(TAG, "qr key ready, unikey=%s", key.c_str());
+    ESP_LOGI(TAG, "qr key ready, unikey=%s url=%s", key.c_str(), qr_url->c_str());
     return true;
 }
 
