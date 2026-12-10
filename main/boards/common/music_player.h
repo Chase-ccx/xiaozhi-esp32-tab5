@@ -24,6 +24,9 @@ public:
     // 返回值：false 表示解析失败，原因见 GetLastError()。
     bool Play(const std::string& keyword);
 
+    // 从网易云「我喜欢的音乐」里随机放一首（需要已登录）。
+    bool PlayLiked();
+
     // 停止播放并等待后台任务退出。
     void Stop();
 
@@ -45,6 +48,8 @@ private:
     };
 
     bool Resolve(const std::string& keyword, Track* track);
+    bool ResolveLiked(Track* track);
+    bool StartTrack(const Track& track);
     bool ResolveKuwo(const std::string& keyword, Track* track);
     bool ResolveNetease(const std::string& keyword, Track* track);
 

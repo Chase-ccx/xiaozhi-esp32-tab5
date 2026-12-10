@@ -362,6 +362,19 @@ void McpServer::AddCommonTools() {
                 return true;
             });
 
+    AddTool("self.music.liked",
+            "Play a random song from the user's own NetEase Cloud Music liked-songs playlist "
+            "(我喜欢的音乐). Use this when the user asks to play 我喜欢的歌 or something from their "
+            "liked list. Requires the NetEase account to be logged in on this device; if login is "
+            "missing, call self.netease.login first.",
+            PropertyList(), [](const PropertyList& properties) -> ToolResult {
+                auto& player = MusicPlayer::GetInstance();
+                if (!player.PlayLiked()) {
+                    return std::unexpected(player.GetLastError());
+                }
+                return "Now playing: " + player.GetCurrentTitle();
+            });
+
     // 网易云账号：扫码登录后播放默认走官方 320k 直链，cookie 存 NVS，只有过期才需要重扫。
     AddTool("self.netease.login",
             "Log in to NetEase Cloud Music on this device by showing a login QR code on the "

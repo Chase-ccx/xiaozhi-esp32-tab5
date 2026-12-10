@@ -2,6 +2,7 @@
 
 #include <cJSON.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -341,10 +342,245 @@ void NeteaseAccount::Logout() {
         EnsureLoadedLocked();
         cookie_.clear();
         login_key_.clear();
+        uid_.clear();
+        liked_playlist_id_.clear();
+        liked_track_count_ = 0;
         state_ = State::kAnonymous;
         SaveCookieLocked();
     }
     ESP_LOGI(TAG, "netease cookie cleared");
+}
+
+bool NeteaseAccount::PickLikedSong(LikedSong* song) {
+    if (song == nullptr) {
+        return false;
+    }
+
+    std::string cookie;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        EnsureLoadedLocked();
+        cookie = cookie_;
+    }
+    if (cookie.empty()) {
+        SetError("还没有登录网易云，先说\"登录网易云\"扫码");
+        return false;
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        SetError("没有网络");
+        return false;
+    }
+
+    std::string uid;
+    std::string playlist_id;
+    int track_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        uid = uid_;
+        playlist_id = liked_playlist_id_;
+        track_count = liked_track_count_;
+    }
+
+    // 1) 取 uid：cookie 还有效才能拿到 account.id
+    if (uid.empty()) {
+        auto http = network->CreateHttp(3);
+        if (!http) {
+            SetError("创建 HTTP 客户端失败");
+            return false;
+        }
+        const std::string body =
+            GetWithCookie(*http, "https://music.163.com/api/nuser/account/get", cookie);
+        CJsonPtr root(body.empty() ? nullptr : cJSON_Parse(body.c_str()), cJSON_Delete);
+        if (!root) {
+            SetError("网易云账号信息接口没有返回内容");
+            return false;
+        }
+        const int code = JsonInt(root.get(), "code", 0);
+        if (code == 301 || code == -462) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_ = State::kExpired;
+            }
+            SetError("网易云登录已过期，说\"登录网易云\"重新扫码");
+            return false;
+        }
+        std::string fetched;
+        cJSON* account = cJSON_GetObjectItem(root.get(), "account");
+        if (cJSON_IsObject(account)) {
+            cJSON* id = cJSON_GetObjectItem(account, "id");
+            if (cJSON_IsNumber(id)) {
+                fetched = std::to_string(static_cast<long long>(id->valuedouble));
+            }
+        }
+        if (fetched.empty()) {
+            SetError("没有拿到网易云用户 id");
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            uid_ = fetched;
+        }
+        uid = fetched;
+    }
+
+    // 2) 找「我喜欢的音乐」歌单（specialType==5，或名字里带"喜欢"）
+    if (playlist_id.empty()) {
+        auto http = network->CreateHttp(3);
+        if (!http) {
+            SetError("创建 HTTP 客户端失败");
+            return false;
+        }
+        const std::string url =
+            "https://music.163.com/api/user/playlist?uid=" + uid + "&limit=1000&offset=0";
+        const std::string body = GetWithCookie(*http, url, cookie);
+        CJsonPtr root(body.empty() ? nullptr : cJSON_Parse(body.c_str()), cJSON_Delete);
+        if (!root) {
+            SetError("读取网易云歌单列表失败");
+            return false;
+        }
+        cJSON* playlists = cJSON_GetObjectItem(root.get(), "playlist");
+        for (cJSON* p = cJSON_IsArray(playlists) ? playlists->child : nullptr; p != nullptr;
+             p = p->next) {
+            const int special = JsonInt(p, "specialType", 0);
+            std::string name;
+            JsonString(p, "name", &name);
+            if (special != 5 && name.find("喜欢") == std::string::npos) {
+                continue;
+            }
+            cJSON* id = cJSON_GetObjectItem(p, "id");
+            if (!cJSON_IsNumber(id)) {
+                continue;
+            }
+            playlist_id = std::to_string(static_cast<long long>(id->valuedouble));
+            track_count = JsonInt(p, "trackCount", 0);
+            break;
+        }
+        if (playlist_id.empty()) {
+            SetError("没有找到「我喜欢的音乐」歌单");
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            liked_playlist_id_ = playlist_id;
+            liked_track_count_ = track_count;
+        }
+        ESP_LOGI(TAG, "liked playlist id=%s (%d songs)", playlist_id.c_str(), track_count);
+    }
+
+    // 3) 曲目数缺失（缓存老/刚收藏）就补一次
+    if (track_count <= 0) {
+        auto http = network->CreateHttp(3);
+        if (http) {
+            const std::string url =
+                "https://music.163.com/api/v6/playlist/detail?id=" + playlist_id + "&n=0&s=0";
+            const std::string body = GetWithCookie(*http, url, cookie);
+            CJsonPtr root(body.empty() ? nullptr : cJSON_Parse(body.c_str()), cJSON_Delete);
+            if (root) {
+                cJSON* pl = cJSON_GetObjectItem(root.get(), "playlist");
+                if (cJSON_IsObject(pl)) {
+                    track_count = JsonInt(pl, "trackCount", 0);
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    liked_track_count_ = track_count;
+                }
+            }
+        }
+    }
+    if (track_count <= 0) {
+        SetError("「我喜欢的音乐」还是空的");
+        return false;
+    }
+
+    // 4) 随机一首：v6 playlist/detail 支持 n/s 分页，只取一条，响应很小
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const int offset = static_cast<int>(esp_random() % static_cast<uint32_t>(track_count));
+        auto http = network->CreateHttp(4);
+        if (!http) {
+            SetError("创建 HTTP 客户端失败");
+            return false;
+        }
+        const std::string url = "https://music.163.com/api/v6/playlist/detail?id=" + playlist_id +
+                                "&n=1&s=" + std::to_string(offset);
+        const std::string body = GetWithCookie(*http, url, cookie);
+        CJsonPtr root(body.empty() ? nullptr : cJSON_Parse(body.c_str()), cJSON_Delete);
+        cJSON* pl = root ? cJSON_GetObjectItem(root.get(), "playlist") : nullptr;
+        cJSON* tracks = cJSON_IsObject(pl) ? cJSON_GetObjectItem(pl, "tracks") : nullptr;
+        cJSON* t = cJSON_IsArray(tracks) ? tracks->child : nullptr;
+        if (t == nullptr || !cJSON_IsObject(t)) {
+            continue;
+        }
+        cJSON* id = cJSON_GetObjectItem(t, "id");
+        std::string title;
+        std::string artist;
+        JsonString(t, "name", &title);
+        cJSON* ar = cJSON_GetObjectItem(t, "ar");
+        if (!cJSON_IsArray(ar)) {
+            ar = cJSON_GetObjectItem(t, "artists");
+        }
+        if (cJSON_IsArray(ar) && ar->child != nullptr) {
+            JsonString(ar->child, "name", &artist);
+        }
+        if (!cJSON_IsNumber(id) || title.empty()) {
+            continue;
+        }
+        song->id = std::to_string(static_cast<long long>(id->valuedouble));
+        song->title = title;
+        song->artist = artist;
+        ESP_LOGI(TAG, "liked pick: %s - %s (%s)", artist.c_str(), title.c_str(), song->id.c_str());
+        return true;
+    }
+
+    // 5) track/all 不可用时的兜底：拉前 100 首简介，从里面随机
+    {
+        auto http = network->CreateHttp(4);
+        if (http) {
+            const std::string url =
+                "https://music.163.com/api/v6/playlist/detail?id=" + playlist_id + "&n=100&s=0";
+            const std::string body = GetWithCookie(*http, url, cookie);
+            CJsonPtr root(body.empty() ? nullptr : cJSON_Parse(body.c_str()), cJSON_Delete);
+            cJSON* pl = root ? cJSON_GetObjectItem(root.get(), "playlist") : nullptr;
+            cJSON* tracks = cJSON_IsObject(pl) ? cJSON_GetObjectItem(pl, "tracks") : nullptr;
+            if (cJSON_IsArray(tracks)) {
+                int count = 0;
+                for (cJSON* t = tracks->child; t != nullptr; t = t->next) {
+                    if (cJSON_IsObject(t)) {
+                        ++count;
+                    }
+                }
+                if (count > 0) {
+                    const int want = static_cast<int>(esp_random() % static_cast<uint32_t>(count));
+                    cJSON* t = tracks->child;
+                    for (int i = 0; t != nullptr && i < want; t = t->next) {
+                        if (cJSON_IsObject(t)) {
+                            ++i;
+                        }
+                    }
+                    if (t != nullptr) {
+                        cJSON* id = cJSON_GetObjectItem(t, "id");
+                        std::string title;
+                        std::string artist;
+                        JsonString(t, "name", &title);
+                        cJSON* ar = cJSON_GetObjectItem(t, "ar");
+                        if (cJSON_IsArray(ar) && ar->child != nullptr) {
+                            JsonString(ar->child, "name", &artist);
+                        }
+                        if (cJSON_IsNumber(id) && !title.empty()) {
+                            song->id = std::to_string(static_cast<long long>(id->valuedouble));
+                            song->title = title;
+                            song->artist = artist;
+                            ESP_LOGI(TAG, "liked pick (detail): %s - %s", artist.c_str(),
+                                     title.c_str());
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SetError("读取「我喜欢的音乐」失败，稍后再试");
+    return false;
 }
 
 bool NeteaseAccount::ResolvePlayUrl(const std::string& song_id, std::string* url) {

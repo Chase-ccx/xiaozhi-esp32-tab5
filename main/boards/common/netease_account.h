@@ -46,6 +46,16 @@ public:
     // 用当前 cookie 取歌曲直链（320k）。cookie 失效时会自动把状态标成 kExpired。
     bool ResolvePlayUrl(const std::string& song_id, std::string* url);
 
+    struct LikedSong {
+        std::string id;
+        std::string title;
+        std::string artist;
+    };
+
+    // 从「我喜欢的音乐」里随机挑一首（带歌名/歌手）。没登录或歌单为空时返回 false，
+    // 原因见 last_error()。uid 和歌单 id 会缓存，之后每次只发一次很小的请求。
+    bool PickLikedSong(LikedSong* song);
+
 private:
     NeteaseAccount() = default;
     NeteaseAccount(const NeteaseAccount&) = delete;
@@ -61,6 +71,10 @@ private:
     std::string cookie_;
     std::string login_key_;
     std::string error_;
+    // 「我喜欢的音乐」相关缓存（登录后查一次，退出登录时清掉）
+    std::string uid_;
+    std::string liked_playlist_id_;
+    int liked_track_count_ = 0;
 };
 
 #endif  // NETEASE_ACCOUNT_H

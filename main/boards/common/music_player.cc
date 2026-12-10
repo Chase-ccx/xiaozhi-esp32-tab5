@@ -376,23 +376,7 @@ bool MusicPlayer::Play(const std::string& keyword) {
         return false;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        title_ = track.artist.empty() ? track.title : (track.title + " - " + track.artist);
-        error_.clear();
-    }
-    url_ = track.url;
-    task_gen_ = generation_.fetch_add(1) + 1;
-    playing_.store(true);
-
-    if (xTaskCreate(&MusicPlayer::TaskEntry, "music_player", kTaskStackSize, this, kTaskPriority,
-                    &task_) != pdPASS) {
-        task_ = nullptr;
-        playing_.store(false);
-        SetError("创建播放任务失败");
-        return false;
-    }
-    return true;
+    return StartTrack(track);
 }
 
 void MusicPlayer::Stop() {
@@ -632,4 +616,68 @@ void MusicPlayer::Run() {
     task_ = nullptr;
     stream_mutex_.unlock();
     vTaskDelete(nullptr);
+}
+
+bool MusicPlayer::PlayLiked() {
+    auto& account = NeteaseAccount::Get();
+    if (!account.HasCookie()) {
+        SetError("还没有登录网易云，先说\"登录网易云\"扫码，之后就能放我喜欢的歌了");
+        return false;
+    }
+    Stop();
+
+    Track track;
+    if (!ResolveLiked(&track)) {
+        return false;
+    }
+    return StartTrack(track);
+}
+
+bool MusicPlayer::ResolveLiked(Track* track) {
+    auto& account = NeteaseAccount::Get();
+    NeteaseAccount::LikedSong pick;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (!account.PickLikedSong(&pick)) {
+            const std::string err = account.last_error();
+            SetError(err.empty() ? "读取「我喜欢的音乐」失败" : err);
+            return false;
+        }
+        std::string url;
+        if (account.ResolvePlayUrl(pick.id, &url) && !url.empty()) {
+            track->title = pick.title;
+            track->artist = pick.artist;
+            track->url = url;
+            ESP_LOGI(TAG, "liked: %s - %s -> %s", pick.artist.c_str(), pick.title.c_str(),
+                     url.c_str());
+            return true;
+        }
+        ESP_LOGW(TAG, "liked: no url for %s (%s), retry", pick.id.c_str(), pick.title.c_str());
+    }
+
+    // 直链都拿不到（多半是 VIP 专属），退回按歌名搜别的音源
+    if (!pick.title.empty() && Resolve(pick.title + " " + pick.artist, track)) {
+        return true;
+    }
+    SetError("「我喜欢的音乐」里的歌暂时取不到能放的音源");
+    return false;
+}
+
+bool MusicPlayer::StartTrack(const Track& track) {
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        title_ = track.artist.empty() ? track.title : (track.title + " - " + track.artist);
+        error_.clear();
+    }
+    url_ = track.url;
+    task_gen_ = generation_.fetch_add(1) + 1;
+    playing_.store(true);
+
+    if (xTaskCreate(&MusicPlayer::TaskEntry, "music_player", kTaskStackSize, this, kTaskPriority,
+                    &task_) != pdPASS) {
+        task_ = nullptr;
+        playing_.store(false);
+        SetError("创建播放任务失败");
+        return false;
+    }
+    return true;
 }
