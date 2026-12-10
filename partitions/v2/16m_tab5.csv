@@ -1,0 +1,16 @@
+# ESP-IDF Partition Table (M5Stack Tab5, 16 MB flash)
+#
+# 与 v2/16m.csv 唯一的区别：assets 分区从 8 MB 收到 4 MB
+# （实测语音资源 + 唤醒词模型只占 2.9 MB），把省下的 4 MB 全部给 app：
+# ota_0 / ota_1 各 0x3f0000 → 0x5f0000（约 6.2 MB），单个 app 镜像余量从 3% 提到 38%。
+# 布局：0x20000 + 0x5f0000 = 0x610000；0x610000 + 0x5f0000 = 0xc00000；
+#       assets 0xc00000 + 0x400000 = 0x1000000（= 16 MB，正好收尾）。
+# 注意：换分区表必须整片重刷（merged-binary 从 0x0 写入），NVS 会被清空，
+#       刷完要重新配网、重新扫码登网易云。
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,    0x4000,
+otadata,  data, ota,     0xd000,    0x2000,
+phy_init, data, phy,     0xf000,    0x1000,
+ota_0,    app,  ota_0,   0x20000,   0x5f0000,
+ota_1,    app,  ota_1,   ,          0x5f0000,
+assets,   data, spiffs,  0xc00000,  4M
