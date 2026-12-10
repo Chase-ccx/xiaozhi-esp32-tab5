@@ -5,6 +5,7 @@
 #include <nvs.h>
 
 #include <algorithm>
+#include <cstring>
 #include <iterator>
 
 #include "application.h"
@@ -13,6 +14,7 @@
 #include "lvgl_image.h"
 #include "lvgl_theme.h"
 #include "mcp_server.h"
+#include "music_player.h"
 #include "settings.h"
 #include "web_search_format.h"
 
@@ -20,34 +22,67 @@
 
 namespace {
 
-constexpr char kTavilyToolName[] = "self.tavily.web_search";
+constexpr char kWebSearchToolName[] = "self.web.search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
+constexpr char kBochaApiKeyNvsKey[] = "bocha_api_key";
 
-bool IsValidTavilyApiKey(std::string_view key) {
-    return key.size() <= McpTools::kTavilyApiKeyMaxLength &&
+bool IsValidApiKey(std::string_view key, std::size_t max_length) {
+    return key.size() <= max_length &&
            std::all_of(key.begin(), key.end(), [](unsigned char c) { return c > ' ' && c < 0x7f; });
 }
 
-std::string LoadTavilyApiKey() {
+std::string LoadApiKey(const char* nvs_key, std::size_t max_length) {
     nvs_handle_t nvs;
     if (nvs_open("wifi", NVS_READONLY, &nvs) != ESP_OK) {
         return {};
     }
-    char key[McpTools::kTavilyApiKeyMaxLength + 1] = {};
-    std::size_t size = sizeof(key);
-    auto error = nvs_get_str(nvs, kTavilyApiKeyNvsKey, key, &size);
+    std::string key(max_length + 1, '\0');
+    std::size_t size = key.size();
+    auto error = nvs_get_str(nvs, nvs_key, key.data(), &size);
     nvs_close(nvs);
-    return error == ESP_OK && IsValidTavilyApiKey(key) ? key : "";
+    if (error != ESP_OK) {
+        return {};
+    }
+    key.resize(std::strlen(key.c_str()));
+    return IsValidApiKey(key, max_length) ? key : "";
 }
 
-ToolResult SearchTavily(const PropertyList& properties) {
+std::string LoadTavilyApiKey() {
+    return LoadApiKey(kTavilyApiKeyNvsKey, McpTools::kTavilyApiKeyMaxLength);
+}
+
+std::string LoadBochaApiKey() {
+    return LoadApiKey(kBochaApiKeyNvsKey, McpTools::kBochaApiKeyMaxLength);
+}
+
+esp_err_t StoreApiKey(const char* nvs_key, const std::string& key, std::size_t max_length) {
+    if (!IsValidApiKey(key, max_length)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t nvs;
+    auto result = nvs_open("wifi", NVS_READWRITE, &nvs);
+    if (result != ESP_OK) {
+        return result;
+    }
+    if (!key.empty()) {
+        result = nvs_set_str(nvs, nvs_key, key.c_str());
+    } else {
+        result = nvs_erase_key(nvs, nvs_key);
+        if (result == ESP_ERR_NVS_NOT_FOUND) {
+            result = ESP_OK;
+        }
+    }
+    if (result == ESP_OK) {
+        result = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+    return result;
+}
+
+ToolResult SearchTavilyQuery(const std::string& query) {
     auto key = LoadTavilyApiKey();
     if (key.empty()) {
         return std::unexpected("Tavily API key has been cleared");
-    }
-    auto query = properties["query"].value<std::string>();
-    if (query.find_first_not_of(" \t\r\n") == std::string::npos) {
-        return std::unexpected("Enter a search query");
     }
 
     CJsonUniquePtr request(cJSON_CreateObject());
@@ -93,47 +128,105 @@ ToolResult SearchTavily(const PropertyList& properties) {
     return std::move(*result);
 }
 
-void SetTavilyToolEnabled(McpServer& server, bool enabled) {
+ToolResult SearchBochaQuery(const std::string& query) {
+    auto key = LoadBochaApiKey();
+    if (key.empty()) {
+        return std::unexpected("Bocha API key has been cleared");
+    }
+
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (!request || !cJSON_AddStringToObject(request.get(), "query", query.c_str()) ||
+        !cJSON_AddNumberToObject(request.get(), "count", 5) ||
+        !cJSON_AddBoolToObject(request.get(), "summary", true) ||
+        !cJSON_AddStringToObject(request.get(), "freshness", "noLimit")) {
+        return std::unexpected("Could not create Bocha request");
+    }
+    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request.get()));
+    if (!body) {
+        return std::unexpected("Could not encode Bocha request");
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    auto http = network ? network->CreateHttp(4) : nullptr;
+    if (!http) {
+        return std::unexpected("Network unavailable");
+    }
+    http->SetTimeout(8000);
+    http->SetHeader("Content-Type", "application/json");
+    http->SetHeader("Authorization", "Bearer " + key);
+    http->SetContent(std::string(body.get()));
+    if (auto opened = http->Open("POST", "https://api.bochaai.com/v1/web-search"); !opened) {
+        return std::unexpected("Could not connect to Bocha: " + opened.error().ToString());
+    }
+
+    auto status = http->GetStatusCode();
+    if (!status) {
+        return std::unexpected("Could not read Bocha status: " + status.error().ToString());
+    }
+    if (*status != 200) {
+        return std::unexpected("Bocha returned HTTP " + std::to_string(*status));
+    }
+    auto response = ReadBounded(*http, kMaxWebSearchResponseBytes);
+    http->Close();
+    if (!response) {
+        return std::unexpected(std::move(response.error()));
+    }
+    auto result = FormatBochaWebSearchResults(*response, query);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return std::move(*result);
+}
+
+ToolResult SearchWeb(const PropertyList& properties) {
+    auto query = properties["query"].value<std::string>();
+    if (query.find_first_not_of(" \t\r\n") == std::string::npos) {
+        return std::unexpected("Enter a search query");
+    }
+    // 国内环境优先博查（中文结果和可达性都更好），没配就退回 Tavily。
+    if (!LoadBochaApiKey().empty()) {
+        return SearchBochaQuery(query);
+    }
+    if (!LoadTavilyApiKey().empty()) {
+        return SearchTavilyQuery(query);
+    }
+    return std::unexpected("No web search provider is configured");
+}
+
+void SetWebSearchToolEnabled(McpServer& server, bool enabled) {
+    server.RemoveTool(kWebSearchToolName);
     if (!enabled) {
-        server.RemoveTool(kTavilyToolName);
         return;
     }
     server.AddTool(
-        kTavilyToolName,
-        "Search the web from this device using the configured Tavily account. "
+        kWebSearchToolName,
+        "Search the web from this device using the configured search account. "
         "Provide a concise search query. Returns an answer and source URLs with snippets.",
-        PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}), SearchTavily);
+        PropertyList({Property("query", kPropertyTypeString).SetMaxLength(400)}), SearchWeb);
 }
 
 }  // namespace
 
 bool McpTools::HasTavilyApiKey() { return !LoadTavilyApiKey().empty(); }
 
+bool McpTools::HasBochaApiKey() { return !LoadBochaApiKey().empty(); }
+
+bool McpTools::HasWebSearchProvider() { return HasBochaApiKey() || HasTavilyApiKey(); }
+
 esp_err_t McpTools::SaveTavilyApiKey(const std::string& key) {
-    if (!IsValidTavilyApiKey(key)) {
-        return ESP_ERR_INVALID_ARG;
+    const bool was_configured = HasWebSearchProvider();
+    const auto result = StoreApiKey(kTavilyApiKeyNvsKey, key, kTavilyApiKeyMaxLength);
+    if (result == ESP_OK && was_configured != HasWebSearchProvider()) {
+        SetWebSearchToolEnabled(McpServer::GetInstance(), HasWebSearchProvider());
     }
-    const bool was_configured = HasTavilyApiKey();
-    const bool configured = !key.empty();
-    nvs_handle_t nvs;
-    auto result = nvs_open("wifi", NVS_READWRITE, &nvs);
-    if (result != ESP_OK) {
-        return result;
-    }
-    if (configured) {
-        result = nvs_set_str(nvs, kTavilyApiKeyNvsKey, key.c_str());
-    } else {
-        result = nvs_erase_key(nvs, kTavilyApiKeyNvsKey);
-        if (result == ESP_ERR_NVS_NOT_FOUND) {
-            result = ESP_OK;
-        }
-    }
-    if (result == ESP_OK) {
-        result = nvs_commit(nvs);
-    }
-    nvs_close(nvs);
-    if (result == ESP_OK && was_configured != configured) {
-        SetTavilyToolEnabled(McpServer::GetInstance(), configured);
+    return result;
+}
+
+esp_err_t McpTools::SaveBochaApiKey(const std::string& key) {
+    const bool was_configured = HasWebSearchProvider();
+    const auto result = StoreApiKey(kBochaApiKeyNvsKey, key, kBochaApiKeyMaxLength);
+    if (result == ESP_OK && was_configured != HasWebSearchProvider()) {
+        SetWebSearchToolEnabled(McpServer::GetInstance(), HasWebSearchProvider());
     }
     return result;
 }
@@ -242,9 +335,32 @@ void McpServer::AddCommonTools() {
     }
 #endif
 
-    if (McpTools::HasTavilyApiKey()) {
-        SetTavilyToolEnabled(*this, true);
+    if (McpTools::HasWebSearchProvider()) {
+        SetWebSearchToolEnabled(*this, true);
     }
+
+    // 本机音乐播放：自己解析音源、自己解码，不经过对话服务器。
+    // 音乐播放：只在 ESP32-P4（Tab5）上编译进固件
+#if CONFIG_IDF_TARGET_ESP32P4
+    AddTool("self.music.play",
+            "Play a song on this device's own speaker. The device looks the song up online and "
+            "plays it locally, so the audio never goes through the server. Pass the song title, "
+            "optionally with the artist, e.g. `周杰伦 晴天`. Returns the resolved track name.",
+            PropertyList({Property("keyword", kPropertyTypeString).SetMaxLength(120)}),
+            [](const PropertyList& properties) -> ToolResult {
+                auto& player = MusicPlayer::GetInstance();
+                if (!player.Play(properties["keyword"].value<std::string>())) {
+                    return std::unexpected(player.GetLastError());
+                }
+                return "Now playing: " + player.GetCurrentTitle();
+            });
+
+    AddTool("self.music.stop", "Stop the music that is currently playing on this device.",
+            PropertyList(), [](const PropertyList& properties) -> ReturnValue {
+                MusicPlayer::GetInstance().Stop();
+                return true;
+            });
+#endif
 
     // Restore the original tools list to the end of the tools list
     std::lock_guard lock(tools_mutex_);

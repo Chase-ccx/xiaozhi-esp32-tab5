@@ -8,9 +8,16 @@
 namespace McpTools {
 
 inline constexpr std::size_t kTavilyApiKeyMaxLength = 128;
+inline constexpr std::size_t kBochaApiKeyMaxLength = 128;
 
 bool HasTavilyApiKey();
 esp_err_t SaveTavilyApiKey(const std::string& key);
+
+bool HasBochaApiKey();
+esp_err_t SaveBochaApiKey(const std::string& key);
+
+// 是否配置了任意一个联网搜索服务商（有博查优先用博查，否则用 Tavily）。
+bool HasWebSearchProvider();
 
 }  // namespace McpTools
 

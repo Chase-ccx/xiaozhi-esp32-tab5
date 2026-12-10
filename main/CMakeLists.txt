@@ -69,6 +69,10 @@ list(APPEND SOURCES
 if(CONFIG_XIAOZHI_NETWORK_ETHERNET)
     list(APPEND SOURCES "boards/common/ethernet_board.cc")
 endif()
+# 音乐播放只在 ESP32-P4（Tab5）上编译：依赖 chmorgan/esp-libhelix-mp3，其他 target 不参与构建
+if("${IDF_TARGET}" STREQUAL "esp32p4")
+    list(APPEND SOURCES "boards/common/music_player.cc")
+endif()
 list(APPEND INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/common)
 
 

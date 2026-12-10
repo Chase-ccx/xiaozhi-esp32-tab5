@@ -410,6 +410,33 @@ SaveResult SaveTavilyKey(const Values& values) {
     return StorageError(result);
 }
 
+// 博查（bochaai.com）搜索：国内可达、中文结果更好。和 Tavily 二选一即可，都填时优先博查。
+constexpr char kBochaKeyPlaceholder[] = "••••••••";
+constexpr Translation kBochaTranslations[] = {
+    {"zh-CN", "api_key.label", "博查 API 密钥"},
+    {"zh-CN", "api_key.help", "填写密钥以启用博查搜索（与 Tavily 二选一，都填时优先用博查）。"},
+    {"zh-CN", "api_key.invalid", "请输入有效的博查 API 密钥，或清空此字段。"},
+    {"zh-TW", "api_key.label", "博查 API 金鑰"},
+    {"zh-TW", "api_key.help", "填寫金鑰以啟用博查搜尋（與 Tavily 二選一，都填時優先使用博查）。"},
+    {"zh-TW", "api_key.invalid", "請輸入有效的博查 API 金鑰，或清空此欄位。"},
+};
+
+SaveResult SaveBochaKey(const Values& values) {
+    const auto entry = values.find("api_key");
+    if (entry == values.end()) {
+        return {};
+    }
+    const auto& key = std::get<std::string>(entry->second);
+    if (key == kBochaKeyPlaceholder) {
+        return {};
+    }
+    auto result = McpTools::SaveBochaApiKey(key);
+    if (result == ESP_ERR_INVALID_ARG) {
+        return {"api_key", "Enter a valid Bocha API key or clear the field.", "api_key.invalid"};
+    }
+    return StorageError(result);
+}
+
 SaveResult SaveOta(const Values& values) {
     const auto entry = values.find("ota_url");
     if (entry == values.end()) {
@@ -532,5 +559,19 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
                  return Values{{"api_key", std::string(configured ? kTavilyKeyPlaceholder : "")}};
              },
          .save = SaveTavilyKey},
+        {.id = "bocha",
+         .title = "Bocha",
+         .fields = {{.id = "api_key",
+                     .label = "Bocha API Key",
+                     .help = "Enter a key to enable Bocha search. Clear the key to disable it.",
+                     .max_length = McpTools::kBochaApiKeyMaxLength,
+                     .clearable = true}},
+         .translations = kBochaTranslations,
+         .load =
+             [] {
+                 const bool configured = McpTools::HasBochaApiKey();
+                 return Values{{"api_key", std::string(configured ? kBochaKeyPlaceholder : "")}};
+             },
+         .save = SaveBochaKey},
     };
 }
