@@ -240,6 +240,7 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     bool charging, discharging;
     const char* icon = nullptr;
     if (board.GetBatteryLevel(battery_level, charging, discharging)) {
+        (void)discharging;  // 低电量横幅已移除，放/充电状态由图标体现
         if (charging) {
             icon = MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_BOLT;
         } else {
@@ -263,22 +264,12 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
             battery_icon_ = icon;
             lv_label_set_text(battery_label_, battery_icon_);
         }
-
-        // Check low battery popup only when clock tick event is triggered
-        // Because when initializing, the battery level is not ready yet.
-        if (low_battery_popup_ != nullptr && !update_all) {
-            if (strcmp(icon, MATERIAL_SYMBOLS_BATTERY_ANDROID_0) == 0 && discharging) {
-                if (lv_obj_has_flag(low_battery_popup_,
-                                    LV_OBJ_FLAG_HIDDEN)) {  // Show if low battery popup is hidden
-                    lv_obj_remove_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
-                    app.Schedule([&app]() { app.PlaySound(Lang::Sounds::OGG_LOW_BATTERY); });
-                }
-            } else {
-                // Hide the low battery popup when the battery is not empty
-                if (!lv_obj_has_flag(low_battery_popup_,
-                                     LV_OBJ_FLAG_HIDDEN)) {  // Hide if low battery popup is shown
-                    lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
-                }
+        // 右上角直接跟一个百分比，用户要的是"剩多少电"这个数字，
+        // 而不是底部一条"电量低，请充电"的横幅——横幅不再弹。
+        if (battery_pct_label_ != nullptr) {
+            if (battery_pct_text_ != battery_level) {
+                battery_pct_text_ = battery_level;
+                lv_label_set_text_fmt(battery_pct_label_, "%d%%", battery_level);
             }
         }
     }

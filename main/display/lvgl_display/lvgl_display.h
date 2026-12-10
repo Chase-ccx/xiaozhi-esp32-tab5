@@ -42,10 +42,12 @@ protected:
     lv_obj_t* notification_label_ = nullptr;
     lv_obj_t* mute_label_ = nullptr;
     lv_obj_t* battery_label_ = nullptr;
+    lv_obj_t* battery_pct_label_ = nullptr;  // 右上角电量百分比（图标右侧）
     lv_obj_t* low_battery_popup_ = nullptr;
     lv_obj_t* low_battery_label_ = nullptr;
 
     const char* battery_icon_ = nullptr;
+    int battery_pct_text_ = -1;
     const char* network_icon_ = nullptr;
     bool muted_ = false;
 

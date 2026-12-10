@@ -108,8 +108,10 @@ void LoginTaskEntry(void* arg) {
     }
 
     int outcome = 0;  // 0 超时 1 成功 2 过期
+    int polls = 0;
     for (int i = 0; i < kPollMaxTries && qr_url != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
+        ++polls;
         auto result = NeteaseAccount::Get().PollQrLogin();
         if (result == NeteaseAccount::Poll::kConfirmed) {
             outcome = 1;
@@ -132,7 +134,7 @@ void LoginTaskEntry(void* arg) {
         }
     }
 
-    ESP_LOGI(TAG, "login task finished, outcome=%d", outcome);
+    ESP_LOGI(TAG, "login task finished, outcome=%d after %d polls", outcome, polls);
     s_login_task_running.store(false);
     vTaskDelete(nullptr);
 }
@@ -247,6 +249,7 @@ bool NeteaseAccount::StartQrLogin() {
     }
     std::string key;
     if (!JsonString(root.get(), "unikey", &key) || key.empty()) {
+        ESP_LOGW(TAG, "unikey missing, body=%.160s", body.c_str());
         SetError("没有拿到登录二维码 key，稍后再试");
         return false;
     }
@@ -305,6 +308,7 @@ NeteaseAccount::Poll NeteaseAccount::PollQrLogin() {
     }
 
     const int code = JsonInt(root.get(), "code", 0);
+    ESP_LOGI(TAG, "qr poll code=%d body=%.120s", code, body.c_str());
     switch (code) {
         case 800:
             CancelQrLogin();
@@ -314,6 +318,7 @@ NeteaseAccount::Poll NeteaseAccount::PollQrLogin() {
         case 803: {
             std::string cookie;
             JsonString(root.get(), "cookie", &cookie);
+            ESP_LOGI(TAG, "qr confirmed, cookie_len=%u", (unsigned)cookie.size());
             if (cookie.empty()) {
                 SetError("扫码成功但没有拿到登录凭据");
                 CancelQrLogin();

@@ -540,6 +540,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
+    // 电量百分比：图标右边跟一个纯数字标签（图标字体里没有数字，必须用正文字体）
+    battery_pct_label_ = lv_label_create(right_icons);
+    lv_label_set_text(battery_pct_label_, "");
+    lv_obj_set_style_text_font(battery_pct_label_, text_font, 0);
+    lv_obj_set_style_text_color(battery_pct_label_, lvgl_theme->text_color(), 0);
+    lv_obj_set_style_margin_left(battery_pct_label_, lvgl_theme->spacing(1), 0);
+
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -1057,6 +1064,13 @@ void LcdDisplay::SetupUI() {
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
+    // 电量百分比：图标右边跟一个纯数字标签（图标字体里没有数字，必须用正文字体）
+    battery_pct_label_ = lv_label_create(right_icons);
+    lv_label_set_text(battery_pct_label_, "");
+    lv_obj_set_style_text_font(battery_pct_label_, text_font, 0);
+    lv_obj_set_style_text_color(battery_pct_label_, lvgl_theme->text_color(), 0);
+    lv_obj_set_style_margin_left(battery_pct_label_, lvgl_theme->spacing(1), 0);
+
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
     lv_obj_set_size(status_bar_, LV_HOR_RES, LV_SIZE_CONTENT);
@@ -1539,8 +1553,8 @@ constexpr int kQrMaxVersion = 10;
 constexpr int kQrBufferLen =
     (((kQrMaxVersion * 4 + 17) * (kQrMaxVersion * 4 + 17)) + 7) / 8 + 1;
 constexpr int kQrMaskAuto = -1;  // qrcodegen_Mask_AUTO
-constexpr int kQrModulePx = 8;      // 每个模块 8 像素（v5 的 37x37 → 296 px）
-constexpr int kQrQuietModules = 2;  // 四周静默区，保证手机能扫到
+constexpr int kQrModulePx = 10;     // 每个模块 10 像素（v5 的 37x37 + 静默区 → 450 px）
+constexpr int kQrQuietModules = 4;  // 四周静默区：规范要求 4 个模块，2 个时手机常常扫不动
 }  // namespace
 
 bool LcdDisplay::ShowQrCode(const char* title, const char* hint, const char* payload) {
