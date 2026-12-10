@@ -1,6 +1,7 @@
 #include <esp_err.h>
 #include <esp_log.h>
 #include <material_symbols.h>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -235,45 +236,22 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
     }
 
     esp_pm_lock_acquire(pm_lock_);
-    // Update battery icon
+    // 右上角只显示电量百分比：用户明确要求去掉底部"电量低，请充电"横幅，
+    // 只要一个数字。这里直接改写 battery_label_ 的文本，不额外新建控件。
     int battery_level;
     bool charging, discharging;
-    const char* icon = nullptr;
     if (board.GetBatteryLevel(battery_level, charging, discharging)) {
-        (void)discharging;  // 低电量横幅已移除，放/充电状态由图标体现
-        if (charging) {
-            icon = MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_BOLT;
-        } else {
-            const char* levels[] = {
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_0,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_1,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_2,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_3,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_4,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_5,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_6,
-                MATERIAL_SYMBOLS_BATTERY_ANDROID_FRAME_FULL,
-            };
-            int level_index = battery_level <= 0
-                                  ? 0
-                                  : (battery_level >= 100 ? 7 : 1 + ((battery_level - 1) * 6 / 99));
-            icon = levels[level_index];
-        }
-        DisplayLockGuard lock(this);
-        if (battery_label_ != nullptr && battery_icon_ != icon) {
-            battery_icon_ = icon;
-            lv_label_set_text(battery_label_, battery_icon_);
-        }
-        // 右上角直接跟一个百分比，用户要的是"剩多少电"这个数字，
-        // 而不是底部一条"电量低，请充电"的横幅——横幅不再弹。
-        if (battery_pct_label_ != nullptr) {
-            if (battery_pct_text_ != battery_level) {
-                battery_pct_text_ = battery_level;
-                lv_label_set_text_fmt(battery_pct_label_, "%d%%", battery_level);
-            }
+        (void)charging;
+        (void)discharging;
+        static int last_battery_pct = -1;
+        if (battery_label_ != nullptr && battery_level != last_battery_pct) {
+            last_battery_pct = battery_level;
+            char buf[8];
+            snprintf(buf, sizeof(buf), "%d%%", battery_level);
+            DisplayLockGuard lock(this);
+            lv_label_set_text(battery_label_, buf);
         }
     }
-
     // Update network icon every 10 seconds
     static int seconds_counter = 0;
     if (update_all || seconds_counter++ % 10 == 0) {

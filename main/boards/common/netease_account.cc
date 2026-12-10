@@ -109,6 +109,8 @@ void LoginTaskEntry(void* arg) {
 
     int outcome = 0;  // 0 超时 1 成功 2 过期
     int polls = 0;
+    int refreshes = 0;
+    constexpr int kMaxQrRefreshes = 3;  // key 很短命，过期就自动换一张，别让用户重来
     for (int i = 0; i < kPollMaxTries && qr_url != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(kPollIntervalMs));
         ++polls;
@@ -118,6 +120,18 @@ void LoginTaskEntry(void* arg) {
             break;
         }
         if (result == NeteaseAccount::Poll::kExpired) {
+            std::string fresh;
+            if (refreshes < kMaxQrRefreshes &&
+                NeteaseAccount::Get().RefreshQrKey(&fresh)) {
+                ++refreshes;
+                ESP_LOGW(TAG, "qr key expired after %d polls, refreshed (#%d)", polls, refreshes);
+                polls = 0;
+                if (display != nullptr) {
+                    display->ShowQrCode("登录网易云音乐", "二维码已刷新，用手机网易云 App 重新扫",
+                                        fresh.c_str());
+                }
+                continue;
+            }
             outcome = 2;
             break;
         }
@@ -223,9 +237,8 @@ std::string NeteaseAccount::Describe() {
     }
 }
 
-bool NeteaseAccount::StartQrLogin() {
-    if (s_login_task_running.load()) {
-        SetError("扫码登录已经开始了，请直接用手机扫屏幕上的二维码");
+bool NeteaseAccount::RefreshQrKey(std::string* qr_url) {
+    if (qr_url == nullptr) {
         return false;
     }
 
@@ -244,6 +257,7 @@ bool NeteaseAccount::StartQrLogin() {
         PostForm(*http, "https://music.163.com/api/login/qrcode/unikey", "type=1", "");
     CJsonPtr root(cJSON_Parse(body.c_str()), cJSON_Delete);
     if (!root) {
+        ESP_LOGW(TAG, "unikey bad response, body=%.160s", body.c_str());
         SetError("网易云登录接口没有返回可解析的内容");
         return false;
     }
@@ -260,7 +274,23 @@ bool NeteaseAccount::StartQrLogin() {
         error_.clear();
     }
 
-    auto* arg = new std::string("https://music.163.com/login?codekey=" + key);
+    *qr_url = "https://music.163.com/login?codekey=" + key;
+    ESP_LOGI(TAG, "qr key ready, unikey=%s", key.c_str());
+    return true;
+}
+
+bool NeteaseAccount::StartQrLogin() {
+    if (s_login_task_running.load()) {
+        SetError("扫码登录已经开始了，请直接用手机扫屏幕上的二维码");
+        return false;
+    }
+
+    std::string qr_url;
+    if (!RefreshQrKey(&qr_url)) {
+        return false;
+    }
+
+    auto* arg = new std::string(qr_url);
     s_login_task_running.store(true);
     if (xTaskCreate(&LoginTaskEntry, "netease_login", 8192, arg, 4, nullptr) != pdPASS) {
         s_login_task_running.store(false);
@@ -268,7 +298,7 @@ bool NeteaseAccount::StartQrLogin() {
         SetError("创建登录任务失败");
         return false;
     }
-    ESP_LOGI(TAG, "qr login started, unikey=%s", key.c_str());
+    ESP_LOGI(TAG, "qr login started");
     return true;
 }
 
@@ -318,7 +348,16 @@ NeteaseAccount::Poll NeteaseAccount::PollQrLogin() {
         case 803: {
             std::string cookie;
             JsonString(root.get(), "cookie", &cookie);
-            ESP_LOGI(TAG, "qr confirmed, cookie_len=%u", (unsigned)cookie.size());
+            if (cookie.empty()) {
+                // 部分接口版本把凭据放在 data 下，这里一并兜住
+                const cJSON* data = cJSON_GetObjectItem(root.get(), "data");
+                if (cJSON_IsObject(data)) {
+                    JsonString(data, "cookie", &cookie);
+                }
+            }
+            // 打全一点：803 却拿不到凭据时，只有整包体才能看出服务器到底给了什么
+            ESP_LOGI(TAG, "qr confirmed, cookie_len=%u body=%.600s", (unsigned)cookie.size(),
+                     body.c_str());
             if (cookie.empty()) {
                 SetError("扫码成功但没有拿到登录凭据");
                 CancelQrLogin();

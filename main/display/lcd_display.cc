@@ -536,16 +536,11 @@ void LcdDisplay::SetupUI() {
 
     battery_label_ = lv_label_create(right_icons);
     lv_label_set_text(battery_label_, "");
-    lv_obj_set_style_text_font(battery_label_, icon_font, 0);
+    lv_obj_set_style_text_font(battery_label_, text_font, 0);
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
     // 电量百分比：图标右边跟一个纯数字标签（图标字体里没有数字，必须用正文字体）
-    battery_pct_label_ = lv_label_create(right_icons);
-    lv_label_set_text(battery_pct_label_, "");
-    lv_obj_set_style_text_font(battery_pct_label_, text_font, 0);
-    lv_obj_set_style_text_color(battery_pct_label_, lvgl_theme->text_color(), 0);
-    lv_obj_set_style_margin_left(battery_pct_label_, lvgl_theme->spacing(1), 0);
 
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
@@ -1060,16 +1055,11 @@ void LcdDisplay::SetupUI() {
 
     battery_label_ = lv_label_create(right_icons);
     lv_label_set_text(battery_label_, "");
-    lv_obj_set_style_text_font(battery_label_, icon_font, 0);
+    lv_obj_set_style_text_font(battery_label_, text_font, 0);
     lv_obj_set_style_text_color(battery_label_, lvgl_theme->text_color(), 0);
     lv_obj_set_style_margin_left(battery_label_, lvgl_theme->spacing(2), 0);
 
     // 电量百分比：图标右边跟一个纯数字标签（图标字体里没有数字，必须用正文字体）
-    battery_pct_label_ = lv_label_create(right_icons);
-    lv_label_set_text(battery_pct_label_, "");
-    lv_obj_set_style_text_font(battery_pct_label_, text_font, 0);
-    lv_obj_set_style_text_color(battery_pct_label_, lvgl_theme->text_color(), 0);
-    lv_obj_set_style_margin_left(battery_pct_label_, lvgl_theme->spacing(1), 0);
 
     /* Layer 2: Status bar - for center text labels */
     status_bar_ = lv_obj_create(screen);
@@ -1385,7 +1375,7 @@ void LcdDisplay::SetTheme(Theme* theme) {
         lv_obj_set_style_text_font(network_label_, large_icon_font, 0);
     } else {
         lv_obj_set_style_text_font(mute_label_, icon_font, 0);
-        lv_obj_set_style_text_font(battery_label_, icon_font, 0);
+        lv_obj_set_style_text_font(battery_label_, text_font, 0);
         lv_obj_set_style_text_font(network_label_, icon_font, 0);
     }
 

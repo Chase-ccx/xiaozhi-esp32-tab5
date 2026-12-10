@@ -38,6 +38,8 @@ public:
     // 启动扫码登录：拿 unikey、把二维码画到屏幕上、起后台任务轮询。
     // 返回 false 表示启动失败（原因见 last_error）。
     bool StartQrLogin();
+    // 换一张新二维码（旧 key 过期时自动续），返回新的扫码地址
+    bool RefreshQrKey(std::string* qr_url);
     void CancelQrLogin();
     Poll PollQrLogin();
     std::string last_error();
