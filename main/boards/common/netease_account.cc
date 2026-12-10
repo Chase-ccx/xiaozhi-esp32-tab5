@@ -110,13 +110,29 @@ void LoginTaskEntry(void* arg) {
     int outcome = 0;  // 0 超时 1 成功 2 过期
     int polls = 0;
     int refreshes = 0;
+    int qr_seq = 1;
+    int last_code = -1;
     bool scanned_notified = false;
-    constexpr int kMaxQrRefreshes = 3;  // key 很短命，过期就自动换一张，别让用户重来
+    const int64_t started_ms = esp_timer_get_time() / 1000;
+    // key 只有 5 分钟寿命：过期就换新码，最多换 10 次（约 30 分钟），用户什么时候
+    // 拿起手机都有活码可扫。每换一张屏幕上的提示带序号，方便对着日志排查。
+    constexpr int kMaxQrRefreshes = 10;
     for (int i = 0; i < kPollMaxTries && qr_url != nullptr; ++i) {
         // 扫过之后大概率马上确认，把轮询间隔压短，别让用户以为卡住了
         vTaskDelay(pdMS_TO_TICKS(scanned_notified ? 500 : kPollIntervalMs));
         ++polls;
         auto result = NeteaseAccount::Get().PollQrLogin();
+        const int code = (result == NeteaseAccount::Poll::kConfirmed)  ? 803
+                         : (result == NeteaseAccount::Poll::kScanned)  ? 802
+                         : (result == NeteaseAccount::Poll::kExpired)  ? 800
+                                                                     : -1;
+        // 只在状态跳变时打日志，避免 2 秒一条把串口刷满
+        if (code != last_code) {
+            ESP_LOGI(TAG, "qr state -> %d at %us (qr #%d, poll #%d)", code,
+                     static_cast<unsigned>((esp_timer_get_time() - started_ms * 1000) / 1000000),
+                     qr_seq, polls);
+            last_code = code;
+        }
         if (result == NeteaseAccount::Poll::kConfirmed) {
             outcome = 1;
             break;
@@ -136,12 +152,15 @@ void LoginTaskEntry(void* arg) {
             std::string fresh;
             if (refreshes < kMaxQrRefreshes &&
                 NeteaseAccount::Get().RefreshQrKey(&fresh)) {
+                ESP_LOGW(TAG, "qr key expired after %d polls, refreshing (#%d)", polls, refreshes);
                 ++refreshes;
-                ESP_LOGW(TAG, "qr key expired after %d polls, refreshed (#%d)", polls, refreshes);
+                ++qr_seq;
                 polls = 0;
+                last_code = -1;
                 if (display != nullptr) {
-                    display->ShowQrCode("登录网易云音乐", "二维码已刷新，用手机网易云 App 重新扫",
-                                        fresh.c_str());
+                    char hint[96];
+                    snprintf(hint, sizeof(hint), "第 %d 张码，用手机网易云 App 扫这个", qr_seq);
+                    display->ShowQrCode("登录网易云音乐", hint, fresh.c_str());
                 }
                 continue;
             }
