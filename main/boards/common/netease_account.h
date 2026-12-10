@@ -35,6 +35,10 @@ public:
 
     bool HasCookie();
 
+    // 用现有 cookie 打一次账号接口：true = 仍然有效；false = 取不到有效账号。
+    // 网络问题不会改状态；只有服务端明确不认这个 cookie 时才标成 kExpired。
+    bool ValidateCookie(std::string* error);
+
     // 用一段手动粘贴的 cookie 登录（扫码链路不通时的兜底），会先校验 MUSIC_U 是否有效
     bool SetCookie(const std::string& cookie, std::string* error);
 

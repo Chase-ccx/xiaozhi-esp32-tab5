@@ -256,6 +256,80 @@ bool NeteaseAccount::HasCookie() {
     return !cookie_.empty();
 }
 
+bool NeteaseAccount::ValidateCookie(std::string* error) {
+    std::string cookie;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        EnsureLoadedLocked();
+        cookie = cookie_;
+    }
+    if (cookie.empty()) {
+        if (error != nullptr) {
+            *error = "还没登录";
+        }
+        return false;
+    }
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        if (error != nullptr) {
+            *error = "没有网络";
+        }
+        return false;
+    }
+    auto http = network->CreateHttp(3);
+    if (!http) {
+        if (error != nullptr) {
+            *error = "创建 HTTP 客户端失败";
+        }
+        return false;
+    }
+    http->SetTimeout(8000);
+    http->SetHeader("User-Agent", kUserAgent);
+    http->SetHeader("Referer", kReferer);
+    http->SetHeader("Cookie", cookie);
+    if (auto opened = http->Open("GET", "https://music.163.com/api/nuser/account/get"); !opened) {
+        http->Close();
+        if (error != nullptr) {
+            *error = "连不上网易云";
+        }
+        return false;
+    }
+
+    std::string body;
+    char buf[512];
+    while (body.size() < 32 * 1024) {
+        auto read = http->Read(buf, sizeof(buf));
+        if (!read || *read <= 0) {
+            break;
+        }
+        body.append(buf, static_cast<size_t>(*read));
+    }
+    http->Close();
+
+    CJsonPtr root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    const cJSON* account = root ? cJSON_GetObjectItem(root.get(), "account") : nullptr;
+    const int uid = cJSON_IsObject(account) ? JsonInt(account, "id", 0) : 0;
+    if (uid > 0) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            uid_ = std::to_string(uid);
+            if (state_ == State::kExpired) {
+                state_ = State::kLoggedIn;
+            }
+        }
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        state_ = State::kExpired;
+    }
+    if (error != nullptr) {
+        *error = "cookie 已失效";
+    }
+    ESP_LOGW(TAG, "stored cookie rejected, body=%.160s", body.c_str());
+    return false;
+}
+
 std::string NeteaseAccount::Describe() {
     std::lock_guard<std::mutex> lock(mutex_);
     EnsureLoadedLocked();

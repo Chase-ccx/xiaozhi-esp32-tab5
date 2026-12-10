@@ -174,10 +174,19 @@ namespace {
 
 void AutoImportTask(void*) {
     // 开机先等 WiFi 连上，再去找电脑，避免白等一轮广播超时。
-    vTaskDelay(pdMS_TO_TICKS(12000));
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        if (NeteaseAccount::Get().HasCookie()) {
-            ESP_LOGI(kTag, "local cookie present, skip lan import");
+    vTaskDelay(pdMS_TO_TICKS(16000));
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        auto& account = NeteaseAccount::Get();
+        bool need_import = !account.HasCookie();
+        if (!need_import) {
+            std::string why;
+            if (!account.ValidateCookie(&why)) {
+                ESP_LOGW(kTag, "stored cookie check failed: %s", why.c_str());
+                need_import = account.state() == NeteaseAccount::State::kExpired;
+            }
+        }
+        if (!need_import) {
+            ESP_LOGI(kTag, "local cookie ok, skip lan import");
             break;
         }
         std::string error;
@@ -186,7 +195,7 @@ void AutoImportTask(void*) {
             break;
         }
         ESP_LOGW(kTag, "auto import attempt %d failed: %s", attempt + 1, error.c_str());
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        vTaskDelay(pdMS_TO_TICKS(6000));
     }
     vTaskDelete(nullptr);
 }
@@ -194,7 +203,7 @@ void AutoImportTask(void*) {
 }  // namespace
 
 void StartLanAutoImport() {
-    if (xTaskCreate(AutoImportTask, "cookie_lan", 8192, nullptr, 3, nullptr) != pdPASS) {
+    if (xTaskCreate(AutoImportTask, "cookie_lan", 10240, nullptr, 3, nullptr) != pdPASS) {
         ESP_LOGW(kTag, "failed to start auto import task");
     }
 }
