@@ -2,8 +2,10 @@
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_random.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -15,8 +17,10 @@
 #include "audio_codec.h"
 #include "board.h"
 #include "display.h"
-#include "netease_account.h"
 #include "esp_ae_rate_cvt.h"
+#include "jpeg_to_image.h"
+#include "lvgl_image.h"
+#include "netease_account.h"
 
 #define TAG "MusicPlayer"
 
@@ -24,9 +28,10 @@ namespace {
 
 constexpr int kMp3BufferSize = 32 * 1024;  // MP3 码流缓冲（PSRAM）
 constexpr int kTopUpTarget = 16 * 1024;    // 缓冲低于该值就补数据
-constexpr int kTaskStackSize = 8192;
+constexpr int kTaskStackSize = 12288;
 constexpr int kTaskPriority = 4;
 constexpr int kMaxBytesWithoutFrame = 128 * 1024;  // 这么久还解不出帧就认为不是 MP3
+constexpr int kCoverPixels = 480;                  // 封面解码上限（正方形）
 
 constexpr char kUserAgent[] =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -155,6 +160,112 @@ std::string HttpGetText(HttpT& http, const std::string& url, int timeout_ms, int
     return body;
 }
 
+// 网易云封面统一走 https，并要一张 480x480 的缩略图（原图太大，解码费内存）。
+std::string NormalizeCoverUrl(const std::string& url) {
+    if (url.empty()) {
+        return {};
+    }
+    std::string out = url;
+    if (out.rfind("http://", 0) == 0) {
+        out = "https://" + out.substr(7);
+    }
+    if (out.find("?param=") == std::string::npos) {
+        out += "?param=480y480";
+    }
+    return out;
+}
+
+bool ParseLrcTag(const char* p, size_t len, int* ms, size_t* used) {
+    if (len < 5 || p[0] != '[') {
+        return false;
+    }
+    size_t i = 1;
+    int mm = 0;
+    int digits = 0;
+    while (i < len && p[i] >= '0' && p[i] <= '9' && digits < 4) {
+        mm = mm * 10 + (p[i] - '0');
+        ++i;
+        ++digits;
+    }
+    if (digits == 0 || i >= len || p[i] != ':') {
+        return false;
+    }
+    ++i;
+    digits = 0;
+    int ss = 0;
+    while (i < len && p[i] >= '0' && p[i] <= '9' && digits < 2) {
+        ss = ss * 10 + (p[i] - '0');
+        ++i;
+        ++digits;
+    }
+    if (digits == 0) {
+        return false;
+    }
+    int frac = 0;
+    if (i < len && (p[i] == '.' || p[i] == ':')) {
+        ++i;
+        digits = 0;
+        while (i < len && p[i] >= '0' && p[i] <= '9' && digits < 3) {
+            frac = frac * 10 + (p[i] - '0');
+            ++i;
+            ++digits;
+        }
+        if (digits == 0) {
+            return false;
+        }
+        while (digits < 3) {
+            frac *= 10;
+            ++digits;
+        }
+    }
+    if (i >= len || p[i] != ']') {
+        return false;
+    }
+    ++i;
+    *ms = mm * 60000 + ss * 1000 + frac;
+    *used = i;
+    return true;
+}
+
+std::vector<MusicPlayer::LyricLine> ParseLrc(const std::string& lrc) {
+    std::vector<MusicPlayer::LyricLine> lines;
+    size_t pos = 0;
+    while (pos < lrc.size()) {
+        size_t end = lrc.find('\n', pos);
+        std::string line = lrc.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+        pos = (end == std::string::npos) ? lrc.size() : end + 1;
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        std::vector<int> times;
+        size_t p = 0;
+        while (p < line.size()) {
+            int ms = 0;
+            size_t used = 0;
+            if (!ParseLrcTag(line.c_str() + p, line.size() - p, &ms, &used)) {
+                break;
+            }
+            times.push_back(ms);
+            p += used;
+        }
+        if (times.empty()) {
+            continue;
+        }
+        const std::string text = Trim(line.substr(p));
+        if (text.empty() || text[0] == '[') {
+            continue;  // [ti:] [ar:] 之类的元信息
+        }
+        for (int t : times) {
+            lines.push_back(MusicPlayer::LyricLine{t, text});
+        }
+    }
+    std::stable_sort(lines.begin(), lines.end(),
+                     [](const MusicPlayer::LyricLine& a, const MusicPlayer::LyricLine& b) {
+                         return a.time_ms < b.time_ms;
+                     });
+    return lines;
+}
+
 }  // namespace
 
 MusicPlayer& MusicPlayer::GetInstance() {
@@ -169,6 +280,11 @@ void MusicPlayer::SetError(const std::string& error) {
     error_ = error;
 }
 
+void MusicPlayer::ClearArtwork() {
+    std::lock_guard<std::mutex> lock(art_mutex_);
+    cover_.reset();
+}
+
 std::string MusicPlayer::GetCurrentTitle() {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return title_;
@@ -177,6 +293,38 @@ std::string MusicPlayer::GetCurrentTitle() {
 std::string MusicPlayer::GetLastError() {
     std::lock_guard<std::mutex> lock(state_mutex_);
     return error_;
+}
+
+bool MusicPlayer::IsActive() { return active_.load(); }
+
+MusicPlayer::Snapshot MusicPlayer::GetSnapshot() {
+    Snapshot snap;
+    snap.active = active_.load();
+    snap.paused = paused_.load();
+    snap.position_ms = position_ms_.load();
+    snap.duration_ms = duration_ms_.load();
+    snap.lyric_version = lyric_version_.load();
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        snap.title = title_;
+        snap.artist = artist_;
+    }
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        snap.can_previous = queue_.size() > 1;
+        snap.can_next = queue_.size() > 1;
+    }
+    return snap;
+}
+
+std::vector<MusicPlayer::LyricLine> MusicPlayer::GetLyricLines() {
+    std::lock_guard<std::mutex> lock(lyric_mutex_);
+    return lyric_;
+}
+
+std::unique_ptr<LvglImage> MusicPlayer::TakeCover() {
+    std::lock_guard<std::mutex> lock(art_mutex_);
+    return std::move(cover_);
 }
 
 // ---------------------------------------------------------------- 音源解析
@@ -215,6 +363,7 @@ bool MusicPlayer::ResolveKuwo(const std::string& keyword, Track* track) {
     std::string chosen_name;
     std::string chosen_artist;
     std::string chosen_rid;
+    std::string chosen_duration;
     std::size_t cursor = pos;
     while (true) {
         const std::size_t begin = body.find('{', cursor);
@@ -236,6 +385,7 @@ bool MusicPlayer::ResolveKuwo(const std::string& keyword, Track* track) {
             continue;
         }
         ExtractPseudoField(object, "ARTIST", &artist);
+        ExtractPseudoField(object, "DURATION", &chosen_duration);
         name = Trim(ReplaceAll(ReplaceAll(name, "&nbsp;", " "), "\\/", "/"));
         artist = Trim(ReplaceAll(artist, "&nbsp;", " "));
         if (name.empty() || rid.empty()) {
@@ -268,9 +418,12 @@ bool MusicPlayer::ResolveKuwo(const std::string& keyword, Track* track) {
         return false;
     }
 
+    track->source = Source::kKuwo;
     track->title = chosen_name;
     track->artist = chosen_artist;
+    track->kuwo_rid = chosen_rid;
     track->url = mp3_url;
+    track->duration_ms = atoi(chosen_duration.c_str()) * 1000;
     ESP_LOGI(TAG, "kuwo: %s - %s -> %s", chosen_artist.c_str(), chosen_name.c_str(),
              mp3_url.c_str());
     return true;
@@ -321,15 +474,15 @@ bool MusicPlayer::ResolveNetease(const std::string& keyword, Track* track) {
                 artist = first->valuestring;
             }
         }
+        track->source = Source::kNetease;
         track->title = name->valuestring;
         track->artist = artist;
-        const std::string song_id = std::to_string(static_cast<long long>(id->valuedouble));
-        // 登录了网易云就取官方 320k 直链；没登录（或取不到）才退回匿名的 outer/url
+        track->song_id = std::to_string(static_cast<long long>(id->valuedouble));
         std::string play_url;
-        if (NeteaseAccount::Get().ResolvePlayUrl(song_id, &play_url) && !play_url.empty()) {
+        if (NeteaseAccount::Get().ResolvePlayUrl(track->song_id, &play_url) && !play_url.empty()) {
             track->url = play_url;
         } else {
-            track->url = "https://music.163.com/song/media/outer/url?id=" + song_id + ".mp3";
+            track->url = "https://music.163.com/song/media/outer/url?id=" + track->song_id + ".mp3";
         }
         ESP_LOGI(TAG, "netease: %s - %s -> %s", artist.c_str(), track->title.c_str(),
                  track->url.c_str());
@@ -338,27 +491,216 @@ bool MusicPlayer::ResolveNetease(const std::string& keyword, Track* track) {
     return false;
 }
 
-bool MusicPlayer::Resolve(const std::string& keyword, Track* track) {
-    // 登录了网易云就优先走网易云（会员 320k、曲库全）；否则酷我更稳，先用酷我。
-    const bool prefer_netease = NeteaseAccount::Get().HasCookie();
-    if (prefer_netease) {
-        if (ResolveNetease(keyword, track)) {
-            return true;
+bool MusicPlayer::BuildNeteaseQueue(const std::string& keyword) {
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return false;
+    }
+    const std::string search_url =
+        "https://music.163.com/api/search/get/web?s=" + UrlEncode(keyword) +
+        "&type=1&offset=0&limit=10";
+    auto http = network->CreateHttp(3);
+    if (!http) {
+        return false;
+    }
+    int status = 0;
+    const std::string body = HttpGetText(*http, search_url, 8000, &status);
+    if (body.empty()) {
+        return false;
+    }
+
+    std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    if (!root) {
+        return false;
+    }
+    cJSON* songs = cJSON_GetObjectItem(root.get(), "result");
+    songs = songs != nullptr ? cJSON_GetObjectItem(songs, "songs") : nullptr;
+    if (!cJSON_IsArray(songs)) {
+        return false;
+    }
+    for (cJSON* song = songs->child; song != nullptr; song = song->next) {
+        cJSON* id = cJSON_GetObjectItem(song, "id");
+        cJSON* name = cJSON_GetObjectItem(song, "name");
+        if (!cJSON_IsNumber(id) || !cJSON_IsString(name) || name->valuestring == nullptr) {
+            continue;
         }
-        ESP_LOGW(TAG, "netease failed, trying kuwo");
-        if (ResolveKuwo(keyword, track)) {
-            return true;
+        if (ContainsRejectedWord(name->valuestring)) {
+            continue;
         }
-    } else {
-        if (ResolveKuwo(keyword, track)) {
-            return true;
+        Track track;
+        track.source = Source::kNetease;
+        track.title = name->valuestring;
+        track.song_id = std::to_string(static_cast<long long>(id->valuedouble));
+        cJSON* artists = cJSON_GetObjectItem(song, "artists");
+        if (cJSON_IsArray(artists) && artists->child != nullptr) {
+            cJSON* first = cJSON_GetObjectItem(artists->child, "name");
+            if (cJSON_IsString(first) && first->valuestring != nullptr) {
+                track.artist = first->valuestring;
+            }
         }
-        ESP_LOGW(TAG, "kuwo failed, trying netease");
-        if (ResolveNetease(keyword, track)) {
+        cJSON* duration = cJSON_GetObjectItem(song, "duration");
+        if (cJSON_IsNumber(duration)) {
+            track.duration_ms = static_cast<int>(duration->valuedouble);
+        }
+        cJSON* album = cJSON_GetObjectItem(song, "album");
+        if (!cJSON_IsObject(album)) {
+            album = cJSON_GetObjectItem(song, "al");
+        }
+        if (cJSON_IsObject(album)) {
+            cJSON* pic = cJSON_GetObjectItem(album, "picUrl");
+            if (cJSON_IsString(pic) && pic->valuestring != nullptr) {
+                track.cover_url = NormalizeCoverUrl(pic->valuestring);
+            }
+        }
+        queue_.push_back(std::move(track));
+        if (queue_.size() >= 8) {
+            break;
+        }
+    }
+    ESP_LOGI(TAG, "netease queue for '%s': %u tracks", keyword.c_str(),
+             static_cast<unsigned>(queue_.size()));
+    return !queue_.empty();
+}
+
+bool MusicPlayer::BuildKuwoQueue(const std::string& keyword) {
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return false;
+    }
+    const std::string search_url =
+        "http://search.kuwo.cn/r.s?all=" + UrlEncode(keyword) +
+        "&ft=music&itemset=web_2013&client=kt&pn=0&rn=10&rformat=json&encoding=utf8";
+    auto http = network->CreateHttp(3);
+    if (!http) {
+        return false;
+    }
+    int status = 0;
+    const std::string body = HttpGetText(*http, search_url, 8000, &status);
+    if (body.empty()) {
+        return false;
+    }
+    std::size_t pos = body.find("'abslist'");
+    if (pos == std::string::npos) {
+        pos = body.find("\"abslist\"");
+    }
+    if (pos == std::string::npos) {
+        return false;
+    }
+    std::size_t cursor = pos;
+    while (queue_.size() < 5) {
+        const std::size_t begin = body.find('{', cursor);
+        if (begin == std::string::npos) {
+            break;
+        }
+        const std::size_t end = body.find('}', begin);
+        if (end == std::string::npos) {
+            break;
+        }
+        const std::string object = body.substr(begin, end - begin + 1);
+        cursor = end + 1;
+        std::string name;
+        std::string artist;
+        std::string rid;
+        std::string duration;
+        if (!ExtractPseudoField(object, "NAME", &name) ||
+            !ExtractPseudoField(object, "MUSICRID", &rid)) {
+            continue;
+        }
+        ExtractPseudoField(object, "ARTIST", &artist);
+        ExtractPseudoField(object, "DURATION", &duration);
+        name = Trim(ReplaceAll(ReplaceAll(name, "&nbsp;", " "), "\\/", "/"));
+        artist = Trim(ReplaceAll(artist, "&nbsp;", " "));
+        if (name.empty() || rid.empty() || ContainsRejectedWord(name)) {
+            continue;
+        }
+        Track track;
+        track.source = Source::kKuwo;
+        track.title = name;
+        track.artist = artist;
+        track.kuwo_rid = rid;
+        track.duration_ms = atoi(duration.c_str()) * 1000;
+        queue_.push_back(std::move(track));
+    }
+    ESP_LOGI(TAG, "kuwo queue for '%s': %u tracks", keyword.c_str(),
+             static_cast<unsigned>(queue_.size()));
+    return !queue_.empty();
+}
+
+bool MusicPlayer::BuildLikedQueue() {
+    auto& account = NeteaseAccount::Get();
+    if (!account.HasCookie()) {
+        SetError("还没有登录网易云，先说\"登录网易云\"扫码，之后就能放我喜欢的歌了");
+        return false;
+    }
+    std::vector<NeteaseAccount::LikedSong> songs;
+    if (!account.FetchLikedPage(&songs, 24) || songs.empty()) {
+        const std::string err = account.last_error();
+        SetError(err.empty() ? "读取「我喜欢的音乐」失败" : err);
+        return false;
+    }
+    for (auto& song : songs) {
+        Track track;
+        track.source = Source::kNetease;
+        track.title = song.title;
+        track.artist = song.artist;
+        track.song_id = song.id;
+        track.cover_url = NormalizeCoverUrl(song.cover_url);
+        track.duration_ms = song.duration_ms;
+        queue_.push_back(std::move(track));
+    }
+    ESP_LOGI(TAG, "liked queue: %u tracks", static_cast<unsigned>(queue_.size()));
+    return true;
+}
+
+bool MusicPlayer::ResolveUrl(Track* track) {
+    if (!track->url.empty()) {
+        return true;
+    }
+    auto network = Board::GetInstance().GetNetwork();
+    if (network != nullptr && track->source == Source::kNetease && !track->song_id.empty()) {
+        std::string url;
+        if (NeteaseAccount::Get().ResolvePlayUrl(track->song_id, &url) && !url.empty()) {
+            track->url = url;
             return true;
         }
     }
-    SetError("没有找到可播放的歌曲：" + keyword);
+    if (network != nullptr && track->source == Source::kKuwo && !track->kuwo_rid.empty()) {
+        const std::string url = "http://antiserver.kuwo.cn/anti.s?type=convert_url&format=mp3"
+                                "&response=url&rid=" +
+                                UrlEncode(track->kuwo_rid);
+        auto http = network->CreateHttp(3);
+        if (http) {
+            int status = 0;
+            const std::string mp3_url = Trim(HttpGetText(*http, url, 8000, &status));
+            if (mp3_url.rfind("http", 0) == 0) {
+                track->url = mp3_url;
+                return true;
+            }
+        }
+    }
+
+    // 这首取不到（会员/版权），按歌名去别的音源兜底
+    if (!track->title.empty()) {
+        Track alt;
+        const std::string keyword =
+            track->artist.empty() ? track->title : (track->title + " " + track->artist);
+        if (ResolveKuwo(keyword, &alt) && !alt.url.empty()) {
+            const std::string poster = track->cover_url;
+            *track = alt;
+            if (track->cover_url.empty()) {
+                track->cover_url = poster;
+            }
+            return true;
+        }
+        if (ResolveNetease(keyword, &alt) && !alt.url.empty()) {
+            const std::string poster = track->cover_url;
+            *track = alt;
+            if (track->cover_url.empty()) {
+                track->cover_url = poster;
+            }
+            return true;
+        }
+    }
     return false;
 }
 
@@ -370,13 +712,49 @@ bool MusicPlayer::Play(const std::string& keyword) {
         return false;
     }
     Stop();
-
-    Track track;
-    if (!Resolve(keyword, &track)) {
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        queue_.clear();
+    }
+    bool ok = false;
+    if (NeteaseAccount::Get().HasCookie()) {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        ok = BuildNeteaseQueue(keyword);
+        if (!ok) {
+            ok = BuildKuwoQueue(keyword);
+        }
+    } else {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        ok = BuildKuwoQueue(keyword);
+        if (!ok) {
+            ok = BuildNeteaseQueue(keyword);
+        }
+    }
+    if (!ok) {
+        SetError("没有找到可播放的歌曲：" + keyword);
         return false;
     }
+    return StartIndex(0);
+}
 
-    return StartTrack(track);
+bool MusicPlayer::PlayLiked() {
+    Stop();
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        queue_.clear();
+        if (!BuildLikedQueue()) {
+            queue_.clear();
+            return false;
+        }
+    }
+    size_t start = 0;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (queue_.size() > 1) {
+            start = esp_random() % queue_.size();
+        }
+    }
+    return StartIndex(start);
 }
 
 void MusicPlayer::Stop() {
@@ -387,15 +765,159 @@ void MusicPlayer::Stop() {
     if (task_ != nullptr) {
         ESP_LOGW(TAG, "music task still running after stop request");
     }
-    playing_.store(false);
+    active_.store(false);
+    paused_.store(false);
 }
 
-void MusicPlayer::TaskEntry(void* arg) { static_cast<MusicPlayer*>(arg)->Run(); }
+bool MusicPlayer::TogglePause() {
+    if (!active_.load()) {
+        return false;
+    }
+    const bool next = !paused_.load();
+    paused_.store(next);
+    ESP_LOGI(TAG, "%s", next ? "paused" : "resumed");
+    return next;
+}
 
-void MusicPlayer::Run() {
+bool MusicPlayer::Next() { return StartIndex(queue_index_.load() + 1); }
+
+bool MusicPlayer::Previous() {
+    const size_t size = [this]() {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        return queue_.size();
+    }();
+    if (size == 0) {
+        return false;
+    }
+    const size_t current = queue_index_.load();
+    const size_t target = (current + size - 1) % size;
+    return StartIndex(target);
+}
+
+bool MusicPlayer::StartIndex(size_t index) {
+    Track track;
+    size_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        count = queue_.size();
+        if (count == 0) {
+            SetError("当前没有播放队列");
+            return false;
+        }
+        queue_index_.store(index % count);
+        track = queue_[queue_index_.load()];
+    }
+    {
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        title_ = track.title;
+        artist_ = track.artist;
+        error_.clear();
+    }
+    position_ms_.store(0);
+    duration_ms_.store(static_cast<uint32_t>(track.duration_ms > 0 ? track.duration_ms : 0));
+    {
+        std::lock_guard<std::mutex> lock(lyric_mutex_);
+        lyric_.clear();
+    }
+    lyric_version_.fetch_add(1);
+    ClearArtwork();
+    StartTask(track);
+    return true;
+}
+
+void MusicPlayer::StartTask(const Track& track) {
+    auto* context = new (std::nothrow) TaskContext{this, track, generation_.fetch_add(1) + 1};
+    if (context == nullptr) {
+        SetError("内存不足");
+        return;
+    }
+    paused_.store(false);
+    active_.store(true);
+    if (xTaskCreate(&MusicPlayer::TaskEntry, "music_player", kTaskStackSize, context,
+                    kTaskPriority, &task_) != pdPASS) {
+        task_ = nullptr;
+        active_.store(false);
+        delete context;
+        SetError("创建播放任务失败");
+    }
+}
+
+void MusicPlayer::TaskEntry(void* arg) {
+    auto* context = static_cast<TaskContext*>(arg);
+    context->player->Run(context);
+}
+
+void MusicPlayer::FetchArtworkAndLyric(const Track& track) {
+    auto network = Board::GetInstance().GetNetwork();
+    if (network == nullptr) {
+        return;
+    }
+
+    // 封面：下载 JPEG 后按 480x480 解码成 RGB565
+    if (!track.cover_url.empty()) {
+        auto http = network->CreateHttp(3);
+        if (http) {
+            int status = 0;
+            const std::string image = HttpGetText(*http, track.cover_url, 8000, &status);
+            if (!image.empty()) {
+                uint8_t* pixels = nullptr;
+                size_t len = 0;
+                size_t width = 0;
+                size_t height = 0;
+                size_t stride = 0;
+                if (jpeg_to_image_fit(reinterpret_cast<const uint8_t*>(image.data()), image.size(),
+                                      kCoverPixels, kCoverPixels, &pixels, &len, &width, &height,
+                                      &stride) == ESP_OK &&
+                    pixels != nullptr) {
+                    auto img = std::make_unique<LvglAllocatedImage>(
+                        pixels, len, static_cast<int>(width), static_cast<int>(height),
+                        static_cast<int>(stride), LV_COLOR_FORMAT_RGB565);
+                    if (img->IsValid()) {
+                        std::lock_guard<std::mutex> lock(art_mutex_);
+                        cover_ = std::move(img);
+                        ESP_LOGI(TAG, "cover ready %ux%u", static_cast<unsigned>(width),
+                                 static_cast<unsigned>(height));
+                    }
+                    // IsValid()==false 时不要手动释放 pixels：LvglAllocatedImage
+                    // 已经接管这块内存，析构时会 heap_caps_free，手动释放会二次释放。
+                } else if (pixels != nullptr) {
+                    heap_caps_free(pixels);
+                }
+            }
+        }
+    }
+
+    // 歌词：网易云 /api/song/lyric
+    if (!track.song_id.empty()) {
+        auto http = network->CreateHttp(3);
+        if (http) {
+            int status = 0;
+            const std::string url =
+                "https://music.163.com/api/song/lyric?id=" + track.song_id + "&lv=1&kv=1&tv=-1";
+            const std::string body = HttpGetText(*http, url, 8000, &status);
+            if (!body.empty()) {
+                std::unique_ptr<cJSON, decltype(&cJSON_Delete)> root(cJSON_Parse(body.c_str()),
+                                                                     cJSON_Delete);
+                cJSON* lrc = root ? cJSON_GetObjectItem(root.get(), "lrc") : nullptr;
+                cJSON* text = cJSON_IsObject(lrc) ? cJSON_GetObjectItem(lrc, "lyric") : nullptr;
+                if (cJSON_IsString(text) && text->valuestring != nullptr) {
+                    auto lines = ParseLrc(text->valuestring);
+                    if (!lines.empty()) {
+                        std::lock_guard<std::mutex> lock(lyric_mutex_);
+                        lyric_ = std::move(lines);
+                        lyric_version_.fetch_add(1);
+                        ESP_LOGI(TAG, "lyric ready, %u lines",
+                                 static_cast<unsigned>(lyric_.size()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+void MusicPlayer::Run(TaskContext* context) {
     // 不能用 lock_guard：任务结尾 vTaskDelete 不会调用析构函数，锁就永远解不开了。
     stream_mutex_.lock();
-    const uint32_t my_gen = task_gen_;
 
     auto& board = Board::GetInstance();
     auto network = board.GetNetwork();
@@ -405,6 +927,7 @@ void MusicPlayer::Run() {
     HMP3Decoder decoder = nullptr;
     void* resampler = nullptr;
     int resampler_src_rate = 0;
+    bool reached_eof = false;
 
     do {
         if (network == nullptr || codec == nullptr) {
@@ -416,6 +939,20 @@ void MusicPlayer::Run() {
             SetError("音频输出采样率未知");
             break;
         }
+        if (!ResolveUrl(&context->track)) {
+            SetError("这首歌取不到可播放的音源");
+            break;
+        }
+        // 兜底音源可能换了歌，界面跟着更新
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            if (!context->track.title.empty()) {
+                title_ = context->track.title;
+            }
+            if (!context->track.artist.empty()) {
+                artist_ = context->track.artist;
+            }
+        }
 
         auto http = network->CreateHttp(4);
         if (!http) {
@@ -424,13 +961,14 @@ void MusicPlayer::Run() {
         }
         http->SetTimeout(10000);
         http->SetHeader("User-Agent", kUserAgent);
-        if (auto opened = http->Open("GET", url_); !opened) {
+        if (auto opened = http->Open("GET", context->track.url); !opened) {
             SetError("连接音乐源失败: " + opened.error().ToString());
             break;
         }
         auto status = http->GetStatusCode();
         if (!status || *status != 200) {
             SetError("音乐源返回 HTTP " + std::to_string(status ? *status : -1));
+            http->Close();
             break;
         }
 
@@ -440,21 +978,29 @@ void MusicPlayer::Run() {
         decoder = MP3InitDecoder();
         if (mp3_buffer == nullptr || pcm_buffer == nullptr || decoder == nullptr) {
             SetError("内存不足");
+            http->Close();
             break;
         }
 
         if (auto display = board.GetDisplay(); display != nullptr) {
             display->ShowNotification(GetCurrentTitle());
         }
+        // 音频流已经连上了，边缓冲边把封面和歌词抓下来
+        FetchArtworkAndLyric(context->track);
 
         int bytes_left = 0;
         uint8_t* read_ptr = mp3_buffer;
         bool eof = false;
         int bytes_since_frame = 0;
+        uint32_t played_frames = 0;
         std::vector<int16_t> mono;
         std::vector<int16_t> resampled;
 
-        while (generation_.load() == my_gen) {
+        while (generation_.load() == context->generation) {
+            if (paused_.load()) {
+                vTaskDelay(pdMS_TO_TICKS(40));
+                continue;
+            }
             if (Application::GetInstance().GetDeviceState() == kDeviceStateListening) {
                 ESP_LOGI(TAG, "device is listening, stop music");
                 break;
@@ -467,7 +1013,7 @@ void MusicPlayer::Run() {
                 }
                 read_ptr = mp3_buffer;
                 while (bytes_left < kTopUpTarget) {
-                    if (generation_.load() != my_gen) {
+                    if (generation_.load() != context->generation) {
                         break;
                     }
                     auto read = http->Read(reinterpret_cast<char*>(mp3_buffer + bytes_left),
@@ -480,6 +1026,7 @@ void MusicPlayer::Run() {
                 }
             }
             if (bytes_left <= 0) {
+                reached_eof = eof;
                 break;  // 播完了
             }
 
@@ -512,6 +1059,7 @@ void MusicPlayer::Run() {
             if (result != 0) {
                 if (result == ERR_MP3_INDATA_UNDERFLOW) {
                     if (eof) {
+                        reached_eof = true;
                         break;
                     }
                     continue;
@@ -522,6 +1070,7 @@ void MusicPlayer::Run() {
                     bytes_left--;
                     bytes_since_frame++;
                 } else if (eof) {
+                    reached_eof = true;
                     break;
                 }
                 if (bytes_since_frame > kMaxBytesWithoutFrame) {
@@ -595,6 +1144,10 @@ void MusicPlayer::Run() {
 
             if (!output.empty()) {
                 codec->OutputData(output);
+                played_frames += static_cast<uint32_t>(output.size());
+                position_ms_.store(static_cast<uint32_t>(
+                    static_cast<uint64_t>(played_frames) * 1000ULL /
+                    static_cast<uint64_t>(target_rate)));
             }
         }
         http->Close();
@@ -612,72 +1165,18 @@ void MusicPlayer::Run() {
     if (pcm_buffer != nullptr) {
         heap_caps_free(pcm_buffer);
     }
-    playing_.store(false);
+
+    active_.store(false);
+    paused_.store(false);
     task_ = nullptr;
     stream_mutex_.unlock();
+
+    // 一首正常放完就自动下一首；被用户切歌/停止（代数变了）则不续
+    const bool advance = reached_eof && generation_.load() == context->generation;
+    MusicPlayer* player = context->player;
+    delete context;
+    if (advance) {
+        player->StartIndex(player->queue_index_.load() + 1);
+    }
     vTaskDelete(nullptr);
-}
-
-bool MusicPlayer::PlayLiked() {
-    auto& account = NeteaseAccount::Get();
-    if (!account.HasCookie()) {
-        SetError("还没有登录网易云，先说\"登录网易云\"扫码，之后就能放我喜欢的歌了");
-        return false;
-    }
-    Stop();
-
-    Track track;
-    if (!ResolveLiked(&track)) {
-        return false;
-    }
-    return StartTrack(track);
-}
-
-bool MusicPlayer::ResolveLiked(Track* track) {
-    auto& account = NeteaseAccount::Get();
-    NeteaseAccount::LikedSong pick;
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        if (!account.PickLikedSong(&pick)) {
-            const std::string err = account.last_error();
-            SetError(err.empty() ? "读取「我喜欢的音乐」失败" : err);
-            return false;
-        }
-        std::string url;
-        if (account.ResolvePlayUrl(pick.id, &url) && !url.empty()) {
-            track->title = pick.title;
-            track->artist = pick.artist;
-            track->url = url;
-            ESP_LOGI(TAG, "liked: %s - %s -> %s", pick.artist.c_str(), pick.title.c_str(),
-                     url.c_str());
-            return true;
-        }
-        ESP_LOGW(TAG, "liked: no url for %s (%s), retry", pick.id.c_str(), pick.title.c_str());
-    }
-
-    // 直链都拿不到（多半是 VIP 专属），退回按歌名搜别的音源
-    if (!pick.title.empty() && Resolve(pick.title + " " + pick.artist, track)) {
-        return true;
-    }
-    SetError("「我喜欢的音乐」里的歌暂时取不到能放的音源");
-    return false;
-}
-
-bool MusicPlayer::StartTrack(const Track& track) {
-    {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        title_ = track.artist.empty() ? track.title : (track.title + " - " + track.artist);
-        error_.clear();
-    }
-    url_ = track.url;
-    task_gen_ = generation_.fetch_add(1) + 1;
-    playing_.store(true);
-
-    if (xTaskCreate(&MusicPlayer::TaskEntry, "music_player", kTaskStackSize, this, kTaskPriority,
-                    &task_) != pdPASS) {
-        task_ = nullptr;
-        playing_.store(false);
-        SetError("创建播放任务失败");
-        return false;
-    }
-    return true;
 }

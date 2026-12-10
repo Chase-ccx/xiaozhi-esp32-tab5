@@ -26,7 +26,9 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_lcd_touch_st7123.h"
 #include "esp_ldo_regulator.h"
+#include "esp_lvgl_port.h"
 #include "i2c_device.h"
+#include "ina226.h"
 
 #define TAG "M5StackTab5Board"
 
@@ -101,6 +103,7 @@ private:
     Pi4ioe1* pi4ioe1_;
     Pi4ioe2* pi4ioe2_;
     esp_lcd_touch_handle_t touch_ = nullptr;
+    Ina226* ina226_ = nullptr;
 
     void InitializeI2c() {
         i2c_master_bus_config_t i2c_bus_cfg = {
@@ -517,6 +520,16 @@ private:
             InitializeIli9881cDisplay();
             InitializeGt911TouchPad();
         }
+
+        // 触摸从来没有注册进 LVGL，所以屏幕上的按钮点不了。
+        if (touch_ != nullptr) {
+            const lvgl_port_touch_cfg_t touch_cfg = {
+                .disp = lv_display_get_default(),
+                .handle = touch_,
+            };
+            lvgl_port_add_touch(&touch_cfg);
+            ESP_LOGI(TAG, "Touch registered to LVGL");
+        }
     }
 
     void InitializeCamera() {
@@ -559,12 +572,34 @@ private:
         camera_ = new EspVideo(video_config);
     }
 
+    void InitializePowerMonitor() {
+        if (ina226_ != nullptr) {
+            return;
+        }
+        // Tab5 的 INA226 在 0x41，但不同批次可能不同，挨个探测一次。
+        static constexpr uint8_t kCandidates[] = {0x41, 0x40, 0x44, 0x45};
+        for (uint8_t address : kCandidates) {
+            if (i2c_master_probe(i2c_bus_, address, 100) != ESP_OK) {
+                continue;
+            }
+            auto* monitor = new Ina226(i2c_bus_, address);
+            if (monitor->Init()) {
+                ina226_ = monitor;
+                ESP_LOGI(TAG, "INA226 power monitor ready at 0x%02X", address);
+                return;
+            }
+            delete monitor;
+        }
+        ESP_LOGW(TAG, "INA226 not found, battery level unavailable");
+    }
+
 public:
     M5StackTab5Board() : boot_button_(BOOT_BUTTON_GPIO) {
         InitializeI2c();
         I2cDetect();
         InitializePi4ioe();
         InitializeDisplay();  // Auto-detect and initialize display + touch
+        InitializePowerMonitor();
         InitializeCamera();
         InitializeButtons();
         SetChargeQcEn(true);
@@ -601,6 +636,42 @@ public:
 
     virtual Camera* GetCamera() override {
         return camera_;
+    }
+
+    bool GetBatteryLevel(int& level, bool& charging, bool& discharging) override {
+        if (ina226_ == nullptr) {
+            return false;
+        }
+
+        float voltage_mv = 0.0f;
+        if (!ina226_->ReadBusVoltageMv(&voltage_mv)) {
+            return false;
+        }
+
+        // NP-F550 是两节 18650 串联：带载约 6.4V 见底，8.2V 满电。
+        constexpr float kEmptyMv = 6400.0f;
+        constexpr float kFullMv = 8200.0f;
+        float ratio = (voltage_mv - kEmptyMv) / (kFullMv - kEmptyMv);
+        if (ratio < 0.0f) {
+            ratio = 0.0f;
+        }
+        if (ratio > 1.0f) {
+            ratio = 1.0f;
+        }
+        level = static_cast<int>(ratio * 100.0f + 0.5f);
+        if (level > 100) {
+            level = 100;
+        }
+
+        charging = false;
+        discharging = false;
+        float current_ma = 0.0f;
+        if (ina226_->ReadCurrentMa(&current_ma)) {
+            // 电流方向按"正=流入电池（充电）"理解；上机看日志再校正符号。
+            charging = current_ma > 20.0f;
+            discharging = current_ma < -20.0f;
+        }
+        return true;
     }
 
     virtual Backlight* GetBacklight() override {

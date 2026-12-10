@@ -11,6 +11,8 @@
 
 #define PREVIEW_IMAGE_DURATION_MS 5000
 
+class MusicScreen;
+
 class LcdDisplay : public LvglDisplay {
 protected:
     esp_lcd_panel_io_handle_t panel_io_ = nullptr;
@@ -36,6 +38,12 @@ protected:
     void* qr_canvas_buf_ = nullptr;    // 二维码点阵画布缓冲（PSRAM，跨调用复用）
     size_t qr_canvas_buf_bytes_ = 0;   // 上面缓冲的字节数
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
+
+    // 音乐播放页：放歌时自动盖到最上层，停歌后收起
+    MusicScreen* music_screen_ = nullptr;
+    lv_timer_t* music_timer_ = nullptr;
+    void EnsureMusicScreen();
+    static void MusicTimerCallback(lv_timer_t* timer);
 
     void InitializeLcdThemes();
     void ShowEmotion();

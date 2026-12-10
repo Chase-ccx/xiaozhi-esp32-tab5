@@ -1,73 +1,128 @@
 #ifndef MUSIC_PLAYER_H
 #define MUSIC_PLAYER_H
 
-#include <atomic>
-#include <cstdint>
-#include <mutex>
-#include <string>
-
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-// 设备端音乐播放器。
-//
-// 设计目标：不依赖任何外部音乐服务，自己找音源、自己解码、自己把 PCM 写进
-// 音频 codec，因此离线（只连 Wi-Fi）也能放歌，且完全不走对话服务器。
-//
-// 流程：关键词 -> 在线搜索出歌曲 -> 拿 MP3 直链 -> 后台任务流式解码
-//      -> 重采样到 codec 输出采样率（24kHz 单声道）-> AudioCodec::OutputData()
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+class LvglImage;
+
+// 设备端音乐播放器：网易云（登录后 320k）优先、酷我兜底，带队列、暂停、上一首/下一首。
+// 屏幕上的音乐界面由 MusicScreen 轮询 GetSnapshot()/TakeCover()/GetLyricLines() 渲染。
 class MusicPlayer {
 public:
+    struct LyricLine {
+        int time_ms = 0;
+        std::string text;
+    };
+
+    struct Snapshot {
+        bool active = false;   // 有播放任务在跑（暂停也算 active）
+        bool paused = false;
+        bool can_previous = false;  // 队列里还有别的歌
+        bool can_next = false;
+        std::string title;
+        std::string artist;
+        uint32_t position_ms = 0;
+        uint32_t duration_ms = 0;
+        uint32_t lyric_version = 0;  // 变了说明歌词换了，界面要重读
+    };
+
     static MusicPlayer& GetInstance();
 
-    // 解析音源并在后台开始播放（返回时音频可能还没出声）。
-    // 返回值：false 表示解析失败，原因见 GetLastError()。
+    // 按歌名搜一首并开始放（会先搜出一个小队列，方便上一首/下一首）。
     bool Play(const std::string& keyword);
-
-    // 从网易云「我喜欢的音乐」里随机放一首（需要已登录）。
+    // 放「我喜欢的音乐」里的一首，并把整页装进队列。
     bool PlayLiked();
-
-    // 停止播放并等待后台任务退出。
     void Stop();
 
-    bool IsPlaying() const { return playing_.load(); }
+    bool TogglePause();  // 返回切换后是否处于暂停
+    bool Next();
+    bool Previous();
+
+    bool IsActive();
+    Snapshot GetSnapshot();
+    std::vector<LyricLine> GetLyricLines();
+    // 取走待显示的封面（只返回一次，取走后指针置空）
+    std::unique_ptr<LvglImage> TakeCover();
 
     std::string GetCurrentTitle();
     std::string GetLastError();
 
+    ~MusicPlayer();
+
 private:
     MusicPlayer() = default;
-    ~MusicPlayer();
     MusicPlayer(const MusicPlayer&) = delete;
     MusicPlayer& operator=(const MusicPlayer&) = delete;
 
-    struct Track {
-        std::string title;
-        std::string artist;
-        std::string url;
+    enum class Source {
+        kNetease,
+        kKuwo,
     };
 
-    bool Resolve(const std::string& keyword, Track* track);
-    bool ResolveLiked(Track* track);
-    bool StartTrack(const Track& track);
-    bool ResolveKuwo(const std::string& keyword, Track* track);
+    struct Track {
+        Source source = Source::kNetease;
+        std::string title;
+        std::string artist;
+        std::string song_id;   // 网易云歌曲 id
+        std::string kuwo_rid;  // 酷我 rid
+        std::string cover_url;
+        std::string url;  // 解析出来的直链（空的说明还没解析）
+        int duration_ms = 0;
+    };
+
+    struct TaskContext {
+        MusicPlayer* player = nullptr;
+        Track track;
+        uint32_t generation = 0;
+    };
+
+    bool BuildNeteaseQueue(const std::string& keyword);
+    bool BuildKuwoQueue(const std::string& keyword);
+    bool BuildLikedQueue();
     bool ResolveNetease(const std::string& keyword, Track* track);
-
-    void Run();
-    static void TaskEntry(void* arg);
-
+    bool ResolveKuwo(const std::string& keyword, Track* track);
+    bool ResolveUrl(Track* track);
+    bool StartIndex(size_t index);
+    void StartTask(const Track& track);
+    void FetchArtworkAndLyric(const Track& track);
     void SetError(const std::string& error);
+    void ClearArtwork();
 
-    std::mutex stream_mutex_;  // 保证同一时刻只有一个流任务在跑
-    std::mutex state_mutex_;   // 保护 title_ / error_
-    // 每次 Play/Stop 都推进代数，后台任务发现代数变化就自行退出。
+    static void TaskEntry(void* arg);
+    void Run(TaskContext* context);
+
+    std::mutex queue_mutex_;
+    std::vector<Track> queue_;
+    std::atomic<size_t> queue_index_{0};
+
+    std::atomic<bool> active_{false};
+    std::atomic<bool> paused_{false};
+    std::atomic<uint32_t> position_ms_{0};
+    std::atomic<uint32_t> duration_ms_{0};
     std::atomic<uint32_t> generation_{0};
-    std::atomic<bool> playing_{false};
+    std::atomic<uint32_t> lyric_version_{0};
+
     TaskHandle_t task_ = nullptr;
-    uint32_t task_gen_ = 0;
+    std::mutex stream_mutex_;  // 同一时刻只允许一个播放任务
+
+    std::mutex state_mutex_;
     std::string title_;
+    std::string artist_;
     std::string error_;
-    std::string url_;
+
+    std::mutex lyric_mutex_;
+    std::vector<LyricLine> lyric_;
+
+    std::mutex art_mutex_;
+    std::unique_ptr<LvglImage> cover_;
 };
 
 #endif  // MUSIC_PLAYER_H

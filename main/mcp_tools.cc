@@ -375,6 +375,59 @@ void McpServer::AddCommonTools() {
                 return "Now playing: " + player.GetCurrentTitle();
             });
 
+    AddTool("self.music.control",
+            "Control the music playing on this device. action is one of: pause, resume, next, "
+            "previous, stop, status. Use status when the user asks what is playing right now.",
+            PropertyList({Property("action", kPropertyTypeString).SetMaxLength(16)}),
+            [](const PropertyList& properties) -> ToolResult {
+                auto& player = MusicPlayer::GetInstance();
+                const auto action = properties["action"].value<std::string>();
+
+                if (action == "pause" || action == "resume") {
+                    auto snapshot = player.GetSnapshot();
+                    const bool want_paused = action == "pause";
+                    if (snapshot.active && snapshot.paused != want_paused) {
+                        player.TogglePause();
+                        snapshot = player.GetSnapshot();
+                    }
+                    if (snapshot.paused) {
+                        return std::string("已暂停");
+                    }
+                    return std::string("正在播放：") + snapshot.title;
+                }
+                if (action == "next") {
+                    if (!player.Next()) {
+                        return std::unexpected(std::string("后面没有歌了"));
+                    }
+                    return std::string("切到下一首：") + player.GetCurrentTitle();
+                }
+                if (action == "previous") {
+                    if (!player.Previous()) {
+                        return std::unexpected(std::string("前面没有歌了"));
+                    }
+                    return std::string("切到上一首：") + player.GetCurrentTitle();
+                }
+                if (action == "stop") {
+                    player.Stop();
+                    return std::string("已停止播放");
+                }
+                if (action == "status") {
+                    const auto snapshot = player.GetSnapshot();
+                    if (!snapshot.active) {
+                        return std::string("现在没有在放歌");
+                    }
+                    const auto format_ms = [](uint32_t ms) {
+                        return std::to_string(ms / 60000) + ":" + (ms % 60000 < 10000 ? "0" : "") +
+                               std::to_string((ms % 60000) / 1000);
+                    };
+                    return std::string(snapshot.paused ? "暂停中：" : "正在播放：") + snapshot.title +
+                           " - " + snapshot.artist + "（" + format_ms(snapshot.position_ms) + " / " +
+                           format_ms(snapshot.duration_ms) + "）";
+                }
+                return std::unexpected(std::string("不认识的 action：") + action +
+                                       "，可用 pause/resume/next/previous/stop/status");
+            });
+
     // 网易云账号：扫码登录后播放默认走官方 320k 直链，cookie 存 NVS，只有过期才需要重扫。
     AddTool("self.netease.login",
             "Log in to NetEase Cloud Music on this device by showing a login QR code on the "

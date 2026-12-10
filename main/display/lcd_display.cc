@@ -18,6 +18,10 @@
 #include <vector>
 
 #include "board.h"
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+#include "music_player.h"
+#include "music_screen.h"
+#endif
 
 #define TAG "LcdDisplay"
 
@@ -320,7 +324,52 @@ MipiLcdDisplay::MipiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
     }
+
+    // 放歌时把全屏播放页盖到最上层；停歌后自动收起
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    music_timer_ = lv_timer_create(&LcdDisplay::MusicTimerCallback, 500, this);
+#endif
 }
+
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+void LcdDisplay::EnsureMusicScreen() {
+    if (music_screen_ != nullptr) {
+        return;
+    }
+    auto* lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    const lv_font_t* text_font = LV_FONT_DEFAULT;
+    const lv_font_t* icon_font = LV_FONT_DEFAULT;
+    if (lvgl_theme != nullptr) {
+        if (lvgl_theme->text_font() != nullptr) {
+            text_font = lvgl_theme->text_font()->font();
+        }
+        if (lvgl_theme->icon_font() != nullptr) {
+            icon_font = lvgl_theme->icon_font()->font();
+        }
+    }
+    music_screen_ = new MusicScreen();
+    music_screen_->Create(lv_layer_top(), text_font, icon_font);
+}
+
+void LcdDisplay::MusicTimerCallback(lv_timer_t* timer) {
+    auto* self = static_cast<LcdDisplay*>(lv_timer_get_user_data(timer));
+    if (self == nullptr) {
+        return;
+    }
+    auto& player = MusicPlayer::GetInstance();
+    if (!player.IsActive()) {
+        if (self->music_screen_ != nullptr && self->music_screen_->IsShown()) {
+            self->music_screen_->Hide();
+        }
+        return;
+    }
+    self->EnsureMusicScreen();
+    if (self->music_screen_ != nullptr) {
+        self->music_screen_->Show();
+        self->music_screen_->Update();
+    }
+}
+#endif
 
 LcdDisplay::~LcdDisplay() {
     SetPreviewImage(nullptr);
@@ -369,6 +418,15 @@ LcdDisplay::~LcdDisplay() {
     if (container_ != nullptr) {
         lv_obj_del(container_);
     }
+    // 音乐播放页挂在 lv_layer_top 上，随 display 一起销毁；这里只停掉轮询
+    if (music_timer_ != nullptr) {
+        lv_timer_delete(music_timer_);
+        music_timer_ = nullptr;
+    }
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+    delete music_screen_;
+    music_screen_ = nullptr;
+#endif
     if (display_ != nullptr) {
         lv_display_delete(display_);
     }
