@@ -75,6 +75,7 @@ if("${IDF_TARGET}" STREQUAL "esp32p4")
     list(APPEND SOURCES "display/music_screen.cc")
     # 网易云账号（扫码登录 / cookie / 会员取流）和音乐播放配套
     list(APPEND SOURCES "boards/common/netease_account.cc")
+    list(APPEND SOURCES "boards/common/netease_cookie_import.cc")
 endif()
 list(APPEND INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/boards/common)
 

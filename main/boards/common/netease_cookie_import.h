@@ -1,0 +1,17 @@
+#ifndef NETEASE_COOKIE_IMPORT_H
+#define NETEASE_COOKIE_IMPORT_H
+
+#include <string>
+
+// 兜底登录通道：网易云已经封了扫码换 cookie 的接口（8821），
+// 所以让同局域网里的电脑把浏览器 cookie 推给设备。
+// 电脑端每 1 秒向 255.255.255.255:8765 广播 "XIAOZHI_COOKIE <端口>"，
+// 设备收到后向该电脑 GET /netease_cookie.txt，取回 MUSIC_U 并校验、写 NVS。
+namespace netease_import {
+
+// 监听广播并导入 cookie。成功返回 true；失败时把原因写进 error。
+bool ImportCookie(std::string* error, int timeout_ms = 12000);
+
+}  // namespace netease_import
+
+#endif  // NETEASE_COOKIE_IMPORT_H

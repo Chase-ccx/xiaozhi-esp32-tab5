@@ -16,6 +16,7 @@
 #include "mcp_server.h"
 #include "music_player.h"
 #include "netease_account.h"
+#include "netease_cookie_import.h"
 #include "settings.h"
 #include "web_search_format.h"
 
@@ -392,6 +393,20 @@ void McpServer::AddCommonTools() {
                     return std::unexpected(error);
                 }
                 return std::string("网易云已经登录：") + NeteaseAccount::Get().Describe();
+            });
+
+    AddTool("self.netease.import",
+            "Import the NetEase Cloud Music login from a small helper running on the user's own "
+            "computer in the same Wi-Fi. Use this when the user wants to be logged in to NetEase "
+            "Cloud Music: scanning the QR code no longer works because the server rejects it, so "
+            "the cookie has to be pushed from the computer. It waits up to 12 seconds for the "
+            "helper's broadcast and then fetches the cookie from it.",
+            PropertyList(), [](const PropertyList&) -> ToolResult {
+                std::string error;
+                if (!netease_import::ImportCookie(&error)) {
+                    return std::unexpected("没有取到电脑推送的登录：" + error);
+                }
+                return std::string("网易云已登录：") + NeteaseAccount::Get().Describe();
             });
 
     AddTool("self.music.control",
