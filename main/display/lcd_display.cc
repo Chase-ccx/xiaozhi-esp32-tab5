@@ -1371,7 +1371,7 @@ void LcdDisplay::SetTheme(Theme* theme) {
 
     if (text_font->line_height >= 40) {
         lv_obj_set_style_text_font(mute_label_, large_icon_font, 0);
-        lv_obj_set_style_text_font(battery_label_, large_icon_font, 0);
+        lv_obj_set_style_text_font(battery_label_, text_font, 0);  // 显示百分比数字，必须用文字字体
         lv_obj_set_style_text_font(network_label_, large_icon_font, 0);
     } else {
         lv_obj_set_style_text_font(mute_label_, icon_font, 0);
