@@ -26,8 +26,8 @@
 
 namespace {
 
-constexpr int kMp3BufferSize = 32 * 1024;  // MP3 码流缓冲（PSRAM）
-constexpr int kTopUpTarget = 16 * 1024;    // 缓冲低于该值就补数据
+constexpr int kMp3BufferSize = 192 * 1024;  // MP3 码流缓冲（PSRAM）
+constexpr int kTopUpTarget = 128 * 1024;    // 缓冲低于该值就补数据
 constexpr int kTaskStackSize = 12288;
 constexpr int kTaskPriority = 4;
 constexpr int kMaxBytesWithoutFrame = 128 * 1024;  // 这么久还解不出帧就认为不是 MP3
@@ -787,20 +787,25 @@ bool MusicPlayer::TogglePause() {
 }
 
 void MusicPlayer::HoldForVoice() {
-    if (!active_.load() || paused_.load()) {
+    if (!active_.load()) {
         return;
     }
     voice_hold_.store(true);
-    paused_.store(true);
-    ESP_LOGI(TAG, "held for voice input");
+    if (!paused_.load()) {
+        voice_hold_did_pause_.store(true);
+        paused_.store(true);
+        ESP_LOGI(TAG, "held for voice input");
+    }
 }
 
 void MusicPlayer::ReleaseVoiceHold() {
     if (!voice_hold_.exchange(false)) {
         return;
     }
-    paused_.store(false);
-    ESP_LOGI(TAG, "resumed after voice input");
+    if (voice_hold_did_pause_.exchange(false)) {
+        paused_.store(false);
+        ESP_LOGI(TAG, "resumed after voice input");
+    }
 }
 
 bool MusicPlayer::Next() { return StartIndex(queue_index_.load() + 1); }
@@ -855,7 +860,8 @@ void MusicPlayer::StartTask(const Track& track) {
         SetError("内存不足");
         return;
     }
-    paused_.store(false);
+    // 对话中切歌：新歌保持暂停，等说完话再继续播
+    paused_.store(voice_hold_.load());
     active_.store(true);
     if (xTaskCreate(&MusicPlayer::TaskEntry, "music_player", kTaskStackSize, context,
                     kTaskPriority, &task_) != pdPASS) {
@@ -1200,9 +1206,13 @@ void MusicPlayer::Run(TaskContext* context) {
     }
     pcm_buffer = nullptr;  // 静态缓冲，不需要释放
 
-    active_.store(false);
-    paused_.store(false);
-    task_ = nullptr;
+    // 只清自己的状态：已经切到新歌（代数变了）时 active_/task_ 属于新任务，
+    // 在这里清掉会让界面以为播放停了（点上下一首瞬间跳回主页）。
+    if (generation_.load() == context->generation) {
+        active_.store(false);
+        paused_.store(false);
+        task_ = nullptr;
+    }
     stream_mutex_.unlock();
 
     // 一首正常放完就自动下一首；被用户切歌/停止（代数变了）则不续

@@ -26,12 +26,27 @@
 #define TAG "Application"
 #ifdef CONFIG_IDF_TARGET_ESP32P4
 static bool MusicPlayingForVoice() { return MusicPlayer::GetInstance().IsActive(); }
+static bool MusicVoiceHeld() { return MusicPlayer::GetInstance().IsVoiceHeld(); }
 static void HoldMusicForVoice() { MusicPlayer::GetInstance().HoldForVoice(); }
 static void ReleaseMusicVoiceHold() { MusicPlayer::GetInstance().ReleaseVoiceHold(); }
+static int s_music_idle_ticks = 0;
+// 对话真正结束（连续 idle 几秒）才恢复播放，避免服务端一句短回复就把歌放回来
+static void TickMusicVoiceRelease(bool idle) {
+    if (!MusicVoiceHeld() || !idle) {
+        s_music_idle_ticks = 0;
+        return;
+    }
+    if (++s_music_idle_ticks >= 5) {
+        s_music_idle_ticks = 0;
+        ReleaseMusicVoiceHold();
+    }
+}
 #else
 static bool MusicPlayingForVoice() { return false; }
+static bool MusicVoiceHeld() { return false; }
 static void HoldMusicForVoice() {}
 static void ReleaseMusicVoiceHold() {}
+static void TickMusicVoiceRelease(bool) {}
 #endif
 
 
@@ -312,6 +327,8 @@ void Application::Run() {
             clock_ticks_++;
             auto display = Board::GetInstance().GetDisplay();
             display->UpdateStatusBar();
+
+            TickMusicVoiceRelease(GetDeviceState() == kDeviceStateIdle);
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -681,10 +698,10 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
-                        if (MusicPlayingForVoice()) {
-                            // 放歌时不能回到 listening：麦克风会把歌声一直当说话送去识别。
+                        if (MusicPlayingForVoice() && !MusicVoiceHeld()) {
+                            // 歌在出声时不能回到 listening：麦克风会把歌声当说话送去识别。
+                            // 已被唤醒 hold 住（静音）时走正常流程，保证连续对话。
                             SetDeviceState(kDeviceStateIdle);
-                            ReleaseMusicVoiceHold();
                         } else if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
