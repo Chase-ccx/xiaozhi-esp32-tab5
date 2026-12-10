@@ -121,6 +121,15 @@ jobs:
           echo "::endgroup::"
           df -h /
 
+      - name: Size report
+        shell: bash
+        run: |
+          source "$HOME/esp/esp-idf/export.sh"
+          echo "=== idf.py size ==="
+          idf.py -B build size 2>&1 | tail -25 || true
+          echo "=== top components ==="
+          idf.py -B build size-components 2>&1 | tail -40 || true
+
       - name: Verify merged binary
         shell: bash
         run: |
