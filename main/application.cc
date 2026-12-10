@@ -19,8 +19,21 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+#include "music_player.h"
+#endif
 
 #define TAG "Application"
+#ifdef CONFIG_IDF_TARGET_ESP32P4
+static bool MusicPlayingForVoice() { return MusicPlayer::GetInstance().IsActive(); }
+static void HoldMusicForVoice() { MusicPlayer::GetInstance().HoldForVoice(); }
+static void ReleaseMusicVoiceHold() { MusicPlayer::GetInstance().ReleaseVoiceHold(); }
+#else
+static bool MusicPlayingForVoice() { return false; }
+static void HoldMusicForVoice() {}
+static void ReleaseMusicVoiceHold() {}
+#endif
+
 
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
@@ -668,7 +681,11 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
-                        if (listening_mode_ == kListeningModeManualStop) {
+                        if (MusicPlayingForVoice()) {
+                            // 放歌时不能回到 listening：麦克风会把歌声一直当说话送去识别。
+                            SetDeviceState(kDeviceStateIdle);
+                            ReleaseMusicVoiceHold();
+                        } else if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
                         } else {
                             SetDeviceState(kDeviceStateListening);
@@ -940,6 +957,11 @@ void Application::HandleWakeWordDetectedEvent() {
     auto state = GetDeviceState();
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+
+    // 正在放歌时被唤醒：先把音乐暂停，否则 ASR 会同时听到歌声。
+    if (MusicPlayingForVoice()) {
+        HoldMusicForVoice();
+    }
 
     if (state == kDeviceStateIdle) {
         BeginWakeWordInvoke(wake_word);

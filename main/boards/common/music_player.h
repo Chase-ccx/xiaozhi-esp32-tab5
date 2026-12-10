@@ -43,6 +43,9 @@ public:
     void Stop();
 
     bool TogglePause();  // 返回切换后是否处于暂停
+// 和小智说话时先拿走播放（避免麦克风同时收到歌声被当成说话），说完自动接着放。
+void HoldForVoice();
+void ReleaseVoiceHold();
     bool Next();
     bool Previous();
 
@@ -105,6 +108,7 @@ private:
 
     std::atomic<bool> active_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool> voice_hold_{false};  // 是我们为了说话而暂停的（说完要恢复）
     std::atomic<uint32_t> position_ms_{0};
     std::atomic<uint32_t> duration_ms_{0};
     std::atomic<uint32_t> generation_{0};

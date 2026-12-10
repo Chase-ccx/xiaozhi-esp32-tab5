@@ -786,6 +786,23 @@ bool MusicPlayer::TogglePause() {
     return next;
 }
 
+void MusicPlayer::HoldForVoice() {
+    if (!active_.load() || paused_.load()) {
+        return;
+    }
+    voice_hold_.store(true);
+    paused_.store(true);
+    ESP_LOGI(TAG, "held for voice input");
+}
+
+void MusicPlayer::ReleaseVoiceHold() {
+    if (!voice_hold_.exchange(false)) {
+        return;
+    }
+    paused_.store(false);
+    ESP_LOGI(TAG, "resumed after voice input");
+}
+
 bool MusicPlayer::Next() { return StartIndex(queue_index_.load() + 1); }
 
 bool MusicPlayer::Previous() {
