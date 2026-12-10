@@ -29,6 +29,7 @@
 #include "esp_lvgl_port.h"
 #include "i2c_device.h"
 #include "ina226.h"
+#include "netease_cookie_import.h"
 
 #define TAG "M5StackTab5Board"
 
@@ -607,6 +608,8 @@ public:
         SetUsb5vEn(true);
         SetExt5vEn(true);
         GetBacklight()->RestoreBrightness();
+        // 没有网易云 cookie 时，开机后在后台向局域网找一次电脑，自动导入。
+        netease_import::StartLanAutoImport();
     }
 
     virtual AudioCodec* GetAudioCodec() override {

@@ -12,6 +12,8 @@
 #include <esp_http_client.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include "netease_account.h"
 
@@ -166,6 +168,35 @@ bool ImportCookie(std::string* error, int timeout_ms) {
     }
     ESP_LOGI(kTag, "cookie imported and saved");
     return true;
+}
+
+namespace {
+
+void AutoImportTask(void*) {
+    // 开机先等 WiFi 连上，再去找电脑，避免白等一轮广播超时。
+    vTaskDelay(pdMS_TO_TICKS(12000));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (NeteaseAccount::Get().HasCookie()) {
+            ESP_LOGI(kTag, "local cookie present, skip lan import");
+            break;
+        }
+        std::string error;
+        if (ImportCookie(&error, 8000)) {
+            ESP_LOGI(kTag, "auto import from lan succeeded");
+            break;
+        }
+        ESP_LOGW(kTag, "auto import attempt %d failed: %s", attempt + 1, error.c_str());
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    vTaskDelete(nullptr);
+}
+
+}  // namespace
+
+void StartLanAutoImport() {
+    if (xTaskCreate(AutoImportTask, "cookie_lan", 8192, nullptr, 3, nullptr) != pdPASS) {
+        ESP_LOGW(kTag, "failed to start auto import task");
+    }
 }
 
 }  // namespace netease_import
