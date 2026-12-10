@@ -125,10 +125,23 @@ jobs:
         shell: bash
         run: |
           source "$HOME/esp/esp-idf/export.sh"
-          echo "=== idf.py size ==="
-          idf.py -B build size 2>&1 | tail -25 || true
-          echo "=== top components ==="
-          idf.py -B build size-components 2>&1 | tail -40 || true
+          idf.py -B build size > size.txt 2>&1 || true
+          idf.py -B build size-components > size-components.txt 2>&1 || true
+          mkdir -p size-report || true
+          cp size.txt size-components.txt size-report/ || true
+          cp build/*.map size-report/ 2>/dev/null || true
+          echo "=== size (flash/RAM) ==="
+          sed -n '1,40p' size.txt || true
+          echo "=== biggest components ==="
+          sed -n '1,60p' size-components.txt || true
+
+      - name: Upload size report
+        uses: actions/upload-artifact@v7
+        with:
+          name: size-report-${{ inputs.variant }}
+          path: size-report/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Verify merged binary
         shell: bash
