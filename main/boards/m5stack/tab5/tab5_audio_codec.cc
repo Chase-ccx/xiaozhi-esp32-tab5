@@ -1,5 +1,7 @@
 #include "tab5_audio_codec.h"
 
+#include <cmath>
+
 #include <esp_log.h>
 #include <driver/i2c.h>
 #include <driver/i2s_tdm.h>
@@ -86,6 +88,9 @@ Tab5AudioCodec::Tab5AudioCodec(void* i2c_master_handle, int input_sample_rate, i
     if (!usb_.Start()) {
         ESP_LOGW(TAG, "USB audio unavailable, use onboard speaker only");
     }
+
+    // 基类构造时已从 NVS 读到上次的音量，这里换算成软件增益，开机即生效。
+    UpdateSwGain(output_volume_);
 
     ESP_LOGI(TAG, "Tab5 AudioDevice initialized");
 }
@@ -233,12 +238,48 @@ void Tab5AudioCodec::ConfigureEs8388AnalogStage() {
     ESP_LOGI(TAG, "ES8388 analog stage: L1/R1 = 0dB, unmuted");
 }
 
+void Tab5AudioCodec::UpdateSwGain(int volume) {
+    if (volume <= 0) {
+        sw_gain_ = 0.0f;
+        return;
+    }
+    // 感知均匀：-36dB（1%）到 0dB（100%）按 dB 线性分布。
+    // 直观效果：50% ≈ -18dB，80% ≈ -7dB，相邻 10% 大约差 3.6dB，听得出来。
+    const float db = (static_cast<float>(volume) - 100.0f) * 0.36f;
+    sw_gain_ = powf(10.0f, db / 20.0f);
+}
+
+void Tab5AudioCodec::ApplySoftwareVolume(const int16_t* in, int16_t* out, int samples) {
+    const float gain = sw_gain_;
+    for (int i = 0; i < samples; ++i) {
+        float v = static_cast<float>(in[i]) * gain;
+        if (v > 32767.0f) {
+            v = 32767.0f;
+        } else if (v < -32768.0f) {
+            v = -32768.0f;
+        }
+        out[i] = static_cast<int16_t>(v >= 0.0f ? v + 0.5f : v - 0.5f);
+    }
+}
+
 void Tab5AudioCodec::SetOutputVolume(int volume) {
-    // 音量同时下发到两条链：ES8388（板载喇叭）与 UAC Feature Unit（USB 音响）。
-    // 后者不支持时静默失败，不影响前者。
-    ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, volume));
+    if (volume < 0) {
+        volume = 0;
+    } else if (volume > 100) {
+        volume = 100;
+    }
+    UpdateSwGain(volume);
+
+    // 喇叭链：ES8388 的 DAC 数字音量固定拉到 0dB，衰减全部交给 PCM 软件增益。
+    // 这样既避开了硬件寄存器的粗台阶，也不受每次 open 时被驱动重置成 0dB 的影响。
+    if (output_enabled_) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_set_out_vol(output_dev_, 100));
+    }
+    // USB 音响：UAC Feature Unit 自身有连续的 dB 音量，保持原样下发。
     usb_.SetVolume(volume);
     AudioCodec::SetOutputVolume(volume);
+    ESP_LOGI(TAG, "Set volume %d (%.1f dB, sw_gain %.3f)", volume,
+             (volume == 0 ? -96.0f : (volume - 100) * 0.36f), sw_gain_);
 }
 
 void Tab5AudioCodec::EnableInput(bool enable) {
@@ -279,7 +320,8 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
         };
         ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
         ConfigureEs8388AnalogStage();
-        ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, output_volume_));
+        // 硬件通道固定 0dB：音量由 Write() 里的软件增益控制，见 SetOutputVolume()。
+        ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, 100));
         // 听感链：EQ + DRC + 软限幅；失败时自动退化为直通，不影响出声。
         // 只在首次打开时创建效果器：输出因静音超时被关掉又重开时（见 audio_service
         // 的 AUDIO_POWER_TIMEOUT_MS），保留已建好的 handle，避免反复 malloc/free
@@ -324,8 +366,17 @@ int Tab5AudioCodec::Write(const int16_t* data, int samples) {
         ESP_LOGW(TAG, "USB write failed, fall back to onboard speaker");
     }
 
-    // 板载喇叭：经 DSP 处理后再写；Process 内部会拷贝到自有缓冲，不会改写上游数据
+    // 板载喇叭：经 DSP 处理后再写；Process 内部会拷贝到自有缓冲，不会改写上游数据。
+    // 音量放在 DSP 之后：DRC/限幅始终工作在标称电平上，衰减不会被固定补偿抵消，
+    // 所以 20%、50%、80% 之间是稳的 dB 台阶（见 SetOutputVolume）。
     const int16_t* pcm = dsp_.Process(data, samples);
+    if (sw_gain_ < 0.999f) {
+        if (static_cast<int>(sw_buffer_.size()) < samples) {
+            sw_buffer_.resize(samples);
+        }
+        ApplySoftwareVolume(pcm, sw_buffer_.data(), samples);
+        pcm = sw_buffer_.data();
+    }
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)pcm, samples * sizeof(int16_t)));
     return samples;
 }

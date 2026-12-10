@@ -264,8 +264,10 @@ void McpServer::AddCommonTools() {
             });
 
     AddTool("self.audio_speaker.set_volume",
-            "Set the volume of the audio speaker. If the current volume is unknown, you must call "
-            "`self.get_device_status` tool first and then call this tool.",
+            "Set the speaker volume as a percentage. 0 = silent, 50 = medium, 100 = loudest. "
+            "Pass the number the user said verbatim (e.g. 用户说 80% -> volume=80, 说一半 -> 50, "
+            "说最大 -> 100); never scale it down to a 0-10 range. If the current volume is unknown, "
+            "call `self.get_device_status` first.",
             PropertyList({Property("volume", kPropertyTypeInteger, 0, 100)}),
             [&board](const PropertyList& properties) -> ReturnValue {
                 auto codec = board.GetAudioCodec();

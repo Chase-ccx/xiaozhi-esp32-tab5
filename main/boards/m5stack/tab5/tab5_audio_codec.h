@@ -1,7 +1,9 @@
 #ifndef _TAB5_AUDIO_CODEC_H
 #define _TAB5_AUDIO_CODEC_H
 
+#include <cstdint>
 #include <functional>
+#include <vector>
 
 #include "audio_codec.h"
 #include <esp_codec_dev.h>
@@ -32,6 +34,15 @@ private:
 
     // 板载功放 SPK_EN 开关，由板级代码注入（PI4IOE1 P1，codec 类拿不到 io expander）
     std::function<void(bool)> speaker_enable_cb_;
+
+    // 软件音量：喇叭通道的全部衰减都在 PCM 上做，ES8388 的 DAC 数字音量固定在 0dB。
+    // 只用硬件寄存器时 0x00..0xC0 覆盖 96dB，落到 20%~80% 只剩两三个真实台阶，
+    // 再被 DSP 里固定的 +6dB 补偿抵消，听感上就是"60% 和 80% 一样响"。
+    float sw_gain_ = 1.0f;
+    std::vector<int16_t> sw_buffer_;
+
+    void UpdateSwGain(int volume);
+    void ApplySoftwareVolume(const int16_t* in, int16_t* out, int samples);
 
     void CreateDuplexChannels(gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
     void ConfigureEs8388AnalogStage();
