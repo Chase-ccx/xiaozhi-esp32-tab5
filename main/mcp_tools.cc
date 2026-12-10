@@ -15,6 +15,7 @@
 #include "lvgl_theme.h"
 #include "mcp_server.h"
 #include "music_player.h"
+#include "netease_account.h"
 #include "settings.h"
 #include "web_search_format.h"
 
@@ -359,6 +360,29 @@ void McpServer::AddCommonTools() {
             PropertyList(), [](const PropertyList& properties) -> ReturnValue {
                 MusicPlayer::GetInstance().Stop();
                 return true;
+            });
+
+    // 网易云账号：扫码登录后播放默认走官方 320k 直链，cookie 存 NVS，只有过期才需要重扫。
+    AddTool("self.netease.login",
+            "Log in to NetEase Cloud Music on this device by showing a login QR code on the "
+            "screen. Ask the user to scan it with the NetEase app on their phone. Only needed when "
+            "the account is not logged in or the saved login has expired.",
+            PropertyList(), [](const PropertyList& properties) -> ToolResult {
+                auto& account = NeteaseAccount::Get();
+                if (account.state() == NeteaseAccount::State::kLoggedIn) {
+                    return "网易云已经登录过了（" + account.Describe() + "），不需要重新扫码";
+                }
+                if (!account.StartQrLogin()) {
+                    return std::unexpected(account.last_error());
+                }
+                return "登录二维码已经显示在屏幕上，请用手机网易云 App 扫码（3 分钟内有效），"
+                       "扫完会自动提示登录成功";
+            });
+
+    AddTool("self.netease.logout", "Log out of the NetEase Cloud Music account on this device.",
+            PropertyList(), [](const PropertyList& properties) -> ReturnValue {
+                NeteaseAccount::Get().Logout();
+                return "已退出网易云登录";
             });
 #endif
 

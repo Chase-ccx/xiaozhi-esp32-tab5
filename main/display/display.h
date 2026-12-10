@@ -81,6 +81,15 @@ public:
     }
     virtual void LoadAssets() {}
     virtual void SetPreviewImage(std::unique_ptr<LvglImage> image);
+    // 在屏幕最上层覆盖显示一个二维码（比如网易云扫码登录），返回 false 表示当前显示不支持。
+    // HideQrCode 负责撤掉遮罩，两者都由调用方在需要时成对使用。
+    virtual bool ShowQrCode(const char* title, const char* hint, const char* payload) {
+        (void)title;
+        (void)hint;
+        (void)payload;
+        return false;
+    }
+    virtual void HideQrCode() {}
     virtual bool SetTextFont(std::shared_ptr<LvglFont> text_font) {
         (void)text_font;
         return false;

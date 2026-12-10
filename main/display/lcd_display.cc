@@ -1455,3 +1455,76 @@ void LcdDisplay::SetHideSubtitle(bool hide) {
         }
     }
 }
+
+bool LcdDisplay::ShowQrCode(const char* title, const char* hint, const char* payload) {
+#if LV_USE_QRCODE
+    if (payload == nullptr || payload[0] == '\0') {
+        return false;
+    }
+
+    DisplayLockGuard lock(this);
+    auto* lvgl_theme = static_cast<LvglTheme*>(current_theme_);
+    const lv_font_t* text_font =
+        (lvgl_theme != nullptr) ? lvgl_theme->text_font()->font() : LV_FONT_DEFAULT;
+
+    if (qr_overlay_ == nullptr) {
+        lv_obj_t* overlay = lv_obj_create(lv_layer_top());
+        qr_overlay_ = overlay;
+        lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
+        lv_obj_set_style_radius(overlay, 0, 0);
+        lv_obj_set_style_border_width(overlay, 0, 0);
+        lv_obj_set_style_pad_all(overlay, 24, 0);
+        lv_obj_set_style_pad_row(overlay, 16, 0);
+        lv_obj_set_style_bg_color(overlay, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_flex_flow(overlay, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+
+        lv_obj_t* title_label = lv_label_create(overlay);
+        lv_label_set_text(title_label, title != nullptr ? title : "扫码登录");
+        lv_obj_set_style_text_color(title_label, lv_color_black(), 0);
+        lv_obj_set_style_text_font(title_label, text_font, 0);
+
+        qr_widget_ = lv_qrcode_create(overlay);
+        lv_qrcode_set_size(qr_widget_, 320);
+        lv_qrcode_set_dark_color(qr_widget_, lv_color_black());
+        lv_qrcode_set_light_color(qr_widget_, lv_color_white());
+        lv_qrcode_set_quiet_zone(qr_widget_, true);
+
+        lv_obj_t* hint_label = lv_label_create(overlay);
+        lv_label_set_text(hint_label, hint != nullptr ? hint : "");
+        lv_obj_set_style_text_color(hint_label, lv_color_black(), 0);
+        lv_obj_set_style_text_font(hint_label, text_font, 0);
+        lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
+    }
+
+    if (lv_qrcode_update(qr_widget_, payload, static_cast<uint32_t>(strlen(payload))) !=
+        LV_RESULT_OK) {
+        ESP_LOGW(TAG, "failed to encode qr payload");
+        lv_obj_delete(qr_overlay_);
+        qr_overlay_ = nullptr;
+        qr_widget_ = nullptr;
+        return false;
+    }
+
+    lv_obj_move_foreground(qr_overlay_);
+    ESP_LOGI(TAG, "qr code shown (%u bytes)", static_cast<unsigned>(strlen(payload)));
+    return true;
+#else
+    (void)title;
+    (void)hint;
+    (void)payload;
+    return false;
+#endif
+}
+
+void LcdDisplay::HideQrCode() {
+    DisplayLockGuard lock(this);
+    if (qr_overlay_ != nullptr) {
+        lv_obj_delete(qr_overlay_);
+        qr_overlay_ = nullptr;
+        qr_widget_ = nullptr;
+    }
+}

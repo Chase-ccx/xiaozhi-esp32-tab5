@@ -15,6 +15,7 @@
 #include "audio_codec.h"
 #include "board.h"
 #include "display.h"
+#include "netease_account.h"
 #include "esp_ae_rate_cvt.h"
 
 #define TAG "MusicPlayer"
@@ -322,8 +323,14 @@ bool MusicPlayer::ResolveNetease(const std::string& keyword, Track* track) {
         }
         track->title = name->valuestring;
         track->artist = artist;
-        track->url = "https://music.163.com/song/media/outer/url?id=" +
-                     std::to_string(static_cast<long long>(id->valuedouble)) + ".mp3";
+        const std::string song_id = std::to_string(static_cast<long long>(id->valuedouble));
+        // 登录了网易云就取官方 320k 直链；没登录（或取不到）才退回匿名的 outer/url
+        std::string play_url;
+        if (NeteaseAccount::Get().ResolvePlayUrl(song_id, &play_url) && !play_url.empty()) {
+            track->url = play_url;
+        } else {
+            track->url = "https://music.163.com/song/media/outer/url?id=" + song_id + ".mp3";
+        }
         ESP_LOGI(TAG, "netease: %s - %s -> %s", artist.c_str(), track->title.c_str(),
                  track->url.c_str());
         return true;
@@ -332,12 +339,24 @@ bool MusicPlayer::ResolveNetease(const std::string& keyword, Track* track) {
 }
 
 bool MusicPlayer::Resolve(const std::string& keyword, Track* track) {
-    if (ResolveKuwo(keyword, track)) {
-        return true;
-    }
-    ESP_LOGW(TAG, "kuwo failed, trying netease");
-    if (ResolveNetease(keyword, track)) {
-        return true;
+    // 登录了网易云就优先走网易云（会员 320k、曲库全）；否则酷我更稳，先用酷我。
+    const bool prefer_netease = NeteaseAccount::Get().HasCookie();
+    if (prefer_netease) {
+        if (ResolveNetease(keyword, track)) {
+            return true;
+        }
+        ESP_LOGW(TAG, "netease failed, trying kuwo");
+        if (ResolveKuwo(keyword, track)) {
+            return true;
+        }
+    } else {
+        if (ResolveKuwo(keyword, track)) {
+            return true;
+        }
+        ESP_LOGW(TAG, "kuwo failed, trying netease");
+        if (ResolveNetease(keyword, track)) {
+            return true;
+        }
     }
     SetError("没有找到可播放的歌曲：" + keyword);
     return false;

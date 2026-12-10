@@ -1,0 +1,66 @@
+#ifndef NETEASE_ACCOUNT_H
+#define NETEASE_ACCOUNT_H
+
+#include <mutex>
+#include <string>
+
+// 网易云账号：扫码登录、cookie 持久化、会员取流。
+//
+// 设计要点：
+// - 只走网易云的三个老接口（unikey / qr client login / enhance player url），它们不需要
+//   weapi/eapi 的 AES+RSA 加密，带 cookie 就能用，因此固件里不用移植加密库。
+// - cookie 存在 NVS（命名空间 netease），掉电不丢；只有失效时才需要重新扫码。
+// - 登录态判定分三种：未登录过 / 已登录 / 已过期（有 cookie 但服务端不认）。
+class NeteaseAccount {
+public:
+    enum class State {
+        kAnonymous = 0,  // 从来没登录过
+        kLoggedIn,       // 有 cookie
+        kExpired,        // 有 cookie，但被判定失效，需要重新扫码
+    };
+
+    enum class Poll {
+        kNotStarted = 0,  // 没有进行中的登录
+        kWaiting,         // 二维码待扫描
+        kScanned,         // 已扫描，手机上待确认
+        kConfirmed,       // 授权成功，cookie 已保存
+        kExpired,         // 二维码过期
+    };
+
+    static NeteaseAccount& Get();
+
+    State state();
+    std::string Describe();
+
+    bool HasCookie();
+
+    // 启动扫码登录：拿 unikey、把二维码画到屏幕上、起后台任务轮询。
+    // 返回 false 表示启动失败（原因见 last_error）。
+    bool StartQrLogin();
+    void CancelQrLogin();
+    Poll PollQrLogin();
+    std::string last_error();
+
+    void Logout();
+
+    // 用当前 cookie 取歌曲直链（320k）。cookie 失效时会自动把状态标成 kExpired。
+    bool ResolvePlayUrl(const std::string& song_id, std::string* url);
+
+private:
+    NeteaseAccount() = default;
+    NeteaseAccount(const NeteaseAccount&) = delete;
+    NeteaseAccount& operator=(const NeteaseAccount&) = delete;
+
+    void EnsureLoadedLocked();
+    void SaveCookieLocked();
+    void SetError(const std::string& error);
+
+    std::mutex mutex_;
+    bool loaded_ = false;
+    State state_ = State::kAnonymous;
+    std::string cookie_;
+    std::string login_key_;
+    std::string error_;
+};
+
+#endif  // NETEASE_ACCOUNT_H
