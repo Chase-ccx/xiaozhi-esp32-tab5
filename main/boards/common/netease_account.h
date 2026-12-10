@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include <string>
+#include <vector>
 
 // 网易云账号：扫码登录、cookie 持久化、会员取流。
 //
@@ -50,11 +51,16 @@ public:
         std::string id;
         std::string title;
         std::string artist;
+        std::string cover_url;
+        int duration_ms = 0;
     };
 
     // 从「我喜欢的音乐」里随机挑一首（带歌名/歌手）。没登录或歌单为空时返回 false，
     // 原因见 last_error()。uid 和歌单 id 会缓存，之后每次只发一次很小的请求。
     bool PickLikedSong(LikedSong* song);
+
+    // 取「我喜欢的音乐」里最多 limit 首（含歌名/歌手/封面/时长），每次一条请求。
+    bool FetchLikedPage(std::vector<LikedSong>* songs, int limit);
 
 private:
     NeteaseAccount() = default;
