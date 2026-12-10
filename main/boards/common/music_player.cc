@@ -1011,10 +1011,14 @@ void MusicPlayer::Run(TaskContext* context) {
                 vTaskDelay(pdMS_TO_TICKS(40));
                 continue;
             }
-            if (Application::GetInstance().GetDeviceState() == kDeviceStateListening) {
-                ESP_LOGI(TAG, "device is listening, stop music");
-                break;
+            // 和小智说话时（TTS 正在播）先让出 codec，等它说完再接着放。
+            // 注意不能在 listening 时停歌：listen 是回复结束后的常态，那会把刚放两秒的歌掐掉。
+            if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
+                vTaskDelay(pdMS_TO_TICKS(80));
+                continue;
             }
+            // TTS 播完后应用会把输出关掉（Write 变成空操作），这里恢复；已开启时是空操作。
+            codec->EnableOutput(true);
 
             // 补数据
             if (!eof && bytes_left < kTopUpTarget) {
