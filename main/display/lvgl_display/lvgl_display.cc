@@ -263,7 +263,7 @@ void LvglDisplay::UpdateStatusBar(bool update_all) {
         };
         if (std::find(allowed_states.begin(), allowed_states.end(), device_state) !=
             allowed_states.end()) {
-            icon = board.GetNetworkStateIcon();
+            const char* icon = board.GetNetworkStateIcon();
             if (network_label_ != nullptr && icon != nullptr && network_icon_ != icon) {
                 DisplayLockGuard lock(this);
                 network_icon_ = icon;
