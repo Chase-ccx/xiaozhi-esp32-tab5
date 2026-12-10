@@ -7,6 +7,8 @@
 #include <freertos/task.h>
 #include <nvs.h>
 
+#include <http.h>
+
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -51,15 +53,14 @@ int JsonInt(const cJSON* root, const char* key, int fallback) {
 }
 
 // POST 表单请求。cookie 为空时不带 Cookie 头。
-template <typename HttpT>
-std::string PostForm(HttpT& http, const std::string& url, const std::string& body,
+std::string PostForm(Http& http, const std::string& url, const std::string& body,
                      const std::string& cookie) {
     http.SetTimeout(8000);
     http.SetHeader("User-Agent", kUserAgent);
     http.SetHeader("Referer", kReferer);
     http.SetHeader("Content-Type", "application/x-www-form-urlencoded");
     http.SetHeader("Cookie", cookie.empty() ? std::string(kAnonCookie) : cookie);
-    http.SetContent(body);
+    http.SetContent(std::string(body));
     if (auto opened = http.Open("POST", url); !opened) {
         ESP_LOGW(TAG, "open failed: %s", opened.error().ToString().c_str());
         return {};
@@ -75,8 +76,7 @@ std::string PostForm(HttpT& http, const std::string& url, const std::string& bod
     return text;
 }
 
-template <typename HttpT>
-std::string GetWithCookie(HttpT& http, const std::string& url, const std::string& cookie) {
+std::string GetWithCookie(Http& http, const std::string& url, const std::string& cookie) {
     http.SetTimeout(8000);
     http.SetHeader("User-Agent", kUserAgent);
     http.SetHeader("Referer", kReferer);
