@@ -13,6 +13,7 @@
 #include <noto_emoji.h>
 #include <src/misc/cache/lv_cache.h>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 
@@ -1456,61 +1457,148 @@ void LcdDisplay::SetHideSubtitle(bool hide) {
     }
 }
 
+// 二维码渲染：复用 esp_emote_gfx 里已经链进固件的 Nayuki qrcodegen。
+// 该组件的 qrcodegen.h 位于 PRIV_INCLUDE_DIRS("src") 下，main 无法 include；
+// 而 LVGL 自带的 qrcode 与它同名符号冲突（实测链接失败），
+// 所以这里按 C ABI 手写最小声明，直接调用已经链接进来的实现。
+extern "C" {
+enum qrcodegen_Ecc {
+    qrcodegen_Ecc_LOW = 0,
+    qrcodegen_Ecc_MEDIUM,
+    qrcodegen_Ecc_QUARTILE,
+    qrcodegen_Ecc_HIGH,
+};
+bool qrcodegen_encodeText(const char* text, uint8_t temp_buffer[], uint8_t qrcode[],
+                          qrcodegen_Ecc ecl, int min_version, int max_version, int mask,
+                          bool boost_ecl);
+int qrcodegen_getSize(const uint8_t qrcode[]);
+bool qrcodegen_getModule(const uint8_t qrcode[], int x, int y);
+}
+
+namespace {
+constexpr int kQrMaxVersion = 10;
+// v10 → 57x57 → 408 字节，与 qrcodegen_BUFFER_LEN_FOR_VERSION(10) 等价
+constexpr int kQrBufferLen =
+    (((kQrMaxVersion * 4 + 17) * (kQrMaxVersion * 4 + 17)) + 7) / 8 + 1;
+constexpr int kQrMaskAuto = -1;  // qrcodegen_Mask_AUTO
+constexpr int kQrModulePx = 8;      // 每个模块 8 像素（v5 的 37x37 → 296 px）
+constexpr int kQrQuietModules = 2;  // 四周静默区，保证手机能扫到
+}  // namespace
+
 bool LcdDisplay::ShowQrCode(const char* title, const char* hint, const char* payload) {
-#if LV_USE_QRCODE
+#if LV_USE_CANVAS
     if (payload == nullptr || payload[0] == '\0') {
         return false;
     }
+
+    // 1) 先编码成点阵，失败就不动界面
+    auto* qr = static_cast<uint8_t*>(malloc(kQrBufferLen));
+    auto* qr_temp = static_cast<uint8_t*>(malloc(kQrBufferLen));
+    if (qr == nullptr || qr_temp == nullptr) {
+        free(qr);
+        free(qr_temp);
+        ESP_LOGW(TAG, "qr code buffer alloc failed");
+        return false;
+    }
+    const bool encoded = qrcodegen_encodeText(payload, qr_temp, qr, qrcodegen_Ecc_MEDIUM, 1,
+                                              kQrMaxVersion, kQrMaskAuto, true);
+    free(qr_temp);
+    if (!encoded) {
+        free(qr);
+        ESP_LOGW(TAG, "failed to encode qr payload");
+        return false;
+    }
+
+    const int modules = qrcodegen_getSize(qr);
+    const int side_modules = modules + kQrQuietModules * 2;
+    const int side_px = side_modules * kQrModulePx;
+    const size_t buf_bytes = static_cast<size_t>(side_px) * static_cast<size_t>(side_px) *
+                             sizeof(uint16_t);
+
+    // 2) 画布缓冲放 PSRAM（RGB565 黑白点阵），跨次调用复用
+    if (qr_canvas_buf_bytes_ < buf_bytes) {
+        if (qr_canvas_buf_ != nullptr) {
+            heap_caps_free(qr_canvas_buf_);
+            qr_canvas_buf_ = nullptr;
+            qr_canvas_buf_bytes_ = 0;
+        }
+        qr_canvas_buf_ = heap_caps_malloc(buf_bytes, MALLOC_CAP_SPIRAM);
+        if (qr_canvas_buf_ == nullptr) {
+            qr_canvas_buf_ = malloc(buf_bytes);  // 兜底：没有外部 RAM 时用内部
+        }
+        if (qr_canvas_buf_ == nullptr) {
+            free(qr);
+            ESP_LOGW(TAG, "qr code canvas alloc failed (%u bytes)",
+                     static_cast<unsigned>(buf_bytes));
+            return false;
+        }
+        qr_canvas_buf_bytes_ = buf_bytes;
+    }
+
+    // 3) 铺像素：先整体填白，再把黑模块按 8x8 填黑
+    auto* pixels = static_cast<uint16_t*>(qr_canvas_buf_);
+    memset(pixels, 0xFF, buf_bytes);
+    for (int y = 0; y < modules; ++y) {
+        for (int x = 0; x < modules; ++x) {
+            if (!qrcodegen_getModule(qr, x, y)) {
+                continue;
+            }
+            const int px0 = (x + kQrQuietModules) * kQrModulePx;
+            const int py0 = (y + kQrQuietModules) * kQrModulePx;
+            for (int dy = 0; dy < kQrModulePx; ++dy) {
+                uint16_t* row = pixels + static_cast<size_t>(py0 + dy) * side_px + px0;
+                for (int dx = 0; dx < kQrModulePx; ++dx) {
+                    row[dx] = 0x0000;
+                }
+            }
+        }
+    }
+    free(qr);
 
     DisplayLockGuard lock(this);
     auto* lvgl_theme = static_cast<LvglTheme*>(current_theme_);
     const lv_font_t* text_font =
         (lvgl_theme != nullptr) ? lvgl_theme->text_font()->font() : LV_FONT_DEFAULT;
 
-    if (qr_overlay_ == nullptr) {
-        lv_obj_t* overlay = lv_obj_create(lv_layer_top());
-        qr_overlay_ = overlay;
-        lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
-        lv_obj_set_style_radius(overlay, 0, 0);
-        lv_obj_set_style_border_width(overlay, 0, 0);
-        lv_obj_set_style_pad_all(overlay, 24, 0);
-        lv_obj_set_style_pad_row(overlay, 16, 0);
-        lv_obj_set_style_bg_color(overlay, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
-        lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_flex_flow(overlay, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
-                              LV_FLEX_ALIGN_CENTER);
-
-        lv_obj_t* title_label = lv_label_create(overlay);
-        lv_label_set_text(title_label, title != nullptr ? title : "扫码登录");
-        lv_obj_set_style_text_color(title_label, lv_color_black(), 0);
-        lv_obj_set_style_text_font(title_label, text_font, 0);
-
-        qr_widget_ = lv_qrcode_create(overlay);
-        lv_qrcode_set_size(qr_widget_, 320);
-        lv_qrcode_set_dark_color(qr_widget_, lv_color_black());
-        lv_qrcode_set_light_color(qr_widget_, lv_color_white());
-        lv_qrcode_set_quiet_zone(qr_widget_, true);
-
-        lv_obj_t* hint_label = lv_label_create(overlay);
-        lv_label_set_text(hint_label, hint != nullptr ? hint : "");
-        lv_obj_set_style_text_color(hint_label, lv_color_black(), 0);
-        lv_obj_set_style_text_font(hint_label, text_font, 0);
-        lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
-    }
-
-    if (lv_qrcode_update(qr_widget_, payload, static_cast<uint32_t>(strlen(payload))) !=
-        LV_RESULT_OK) {
-        ESP_LOGW(TAG, "failed to encode qr payload");
+    // 4) 重建遮罩层，标题/提示始终跟随本次调用
+    if (qr_overlay_ != nullptr) {
         lv_obj_delete(qr_overlay_);
         qr_overlay_ = nullptr;
-        qr_widget_ = nullptr;
-        return false;
     }
+    lv_obj_t* overlay = lv_obj_create(lv_layer_top());
+    qr_overlay_ = overlay;
+    lv_obj_set_size(overlay, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_radius(overlay, 0, 0);
+    lv_obj_set_style_border_width(overlay, 0, 0);
+    lv_obj_set_style_pad_all(overlay, 24, 0);
+    lv_obj_set_style_pad_row(overlay, 16, 0);
+    lv_obj_set_style_bg_color(overlay, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(overlay, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(overlay, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(overlay, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t* title_label = lv_label_create(overlay);
+    lv_label_set_text(title_label, title != nullptr ? title : "扫码登录");
+    lv_obj_set_style_text_color(title_label, lv_color_black(), 0);
+    lv_obj_set_style_text_font(title_label, text_font, 0);
+
+    lv_obj_t* canvas = lv_canvas_create(overlay);
+    lv_canvas_set_buffer(canvas, qr_canvas_buf_, side_px, side_px, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_style_radius(canvas, 0, 0);
+    lv_obj_set_style_border_width(canvas, 0, 0);
+    lv_obj_set_style_pad_all(canvas, 0, 0);
+
+    lv_obj_t* hint_label = lv_label_create(overlay);
+    lv_label_set_text(hint_label, hint != nullptr ? hint : "");
+    lv_obj_set_style_text_color(hint_label, lv_color_black(), 0);
+    lv_obj_set_style_text_font(hint_label, text_font, 0);
+    lv_obj_set_style_text_align(hint_label, LV_TEXT_ALIGN_CENTER, 0);
 
     lv_obj_move_foreground(qr_overlay_);
-    ESP_LOGI(TAG, "qr code shown (%u bytes)", static_cast<unsigned>(strlen(payload)));
+    ESP_LOGI(TAG, "qr code shown (%u bytes, %d modules)", static_cast<unsigned>(strlen(payload)),
+             modules);
     return true;
 #else
     (void)title;
@@ -1525,6 +1613,5 @@ void LcdDisplay::HideQrCode() {
     if (qr_overlay_ != nullptr) {
         lv_obj_delete(qr_overlay_);
         qr_overlay_ = nullptr;
-        qr_widget_ = nullptr;
     }
 }

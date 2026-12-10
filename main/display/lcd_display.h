@@ -32,8 +32,9 @@ protected:
     lv_obj_t* chat_message_label_ = nullptr;
     esp_timer_handle_t preview_timer_ = nullptr;
     std::unique_ptr<LvglImage> preview_image_cached_ = nullptr;
-    lv_obj_t* qr_overlay_ = nullptr;  // 二维码遮罩层（放在 lv_layer_top 上）
-    lv_obj_t* qr_widget_ = nullptr;
+    lv_obj_t* qr_overlay_ = nullptr;   // 二维码遮罩层（放在 lv_layer_top 上）
+    void* qr_canvas_buf_ = nullptr;    // 二维码点阵画布缓冲（PSRAM，跨调用复用）
+    size_t qr_canvas_buf_bytes_ = 0;   // 上面缓冲的字节数
     bool hide_subtitle_ = false;  // Control whether to hide chat messages/subtitles
 
     void InitializeLcdThemes();
