@@ -290,18 +290,19 @@ void Tab5AudioCodec::EnableInput(bool enable) {
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
             .channel = 4,
-            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
-                            ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
+            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
             .sample_rate = (uint32_t)output_sample_rate_,
             .mclk_multiple = 0,
         };
+        if (input_reference_) {
+            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
+        }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
-        esp_codec_dev_set_in_mute(input_dev_, false);
+        DumpEs7210Registers();
         ESP_LOGI(TAG, "DIAG input open: ch=%d mask=0x%02x rate=%d",
                  (int)fs.channel, (unsigned)fs.channel_mask, (int)fs.sample_rate);
-        for (int ch = 0; ch < 4; ++ch) {
-            esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(ch), input_gain_);
-        }
+        ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
+        DumpEs7210Registers();
     } else {
         ESP_LOGI(TAG, "DIAG input close");
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
@@ -349,31 +350,23 @@ int Tab5AudioCodec::Read(int16_t* dest, int samples) {
     if (!input_enabled_) {
         return samples;
     }
-    const int frames = samples / 2;
-    if (static_cast<int>(raw4_.size()) < samples * 2) {
-        raw4_.resize(samples * 2);
-    }
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)raw4_.data(), samples * 2 * sizeof(int16_t)));
-
-    int64_t acc[4] = {0, 0, 0, 0};
-    for (int i = 0; i < frames; ++i) {
-        for (int ch = 0; ch < 4; ++ch) {
-            const int16_t v = raw4_[i * 4 + ch];
-            acc[ch] += (v < 0) ? -v : v;
-        }
-    }
-    static uint32_t slot_log_count = 0;
-    if (++slot_log_count % 100 == 0 && frames > 0) {
-        ESP_LOGI(TAG, "DIAG slots: s0=%d s1=%d s2=%d s3=%d (mean abs)",
-                 (int)(acc[0] / frames), (int)(acc[1] / frames), (int)(acc[2] / frames), (int)(acc[3] / frames));
-    }
-
-    for (int i = 0; i < frames; ++i) {
-        dest[i * 2] = raw4_[i * 4];
-        dest[i * 2 + 1] = raw4_[i * 4 + 1];
-    }
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
     InjectReference(dest, samples);
     return samples;
+}
+
+void Tab5AudioCodec::DumpEs7210Registers() {
+    if (in_ctrl_if_ == nullptr) {
+        return;
+    }
+    for (int reg = 0x41; reg <= 0x4D; ++reg) {
+        uint8_t value = 0;
+        if (in_ctrl_if_->read_reg(in_ctrl_if_, reg, 1, &value, 1) == 0) {
+            ESP_LOGI(TAG, "ES7210 reg 0x%02X = 0x%02X", reg, value);
+        } else {
+            ESP_LOGW(TAG, "ES7210 reg 0x%02X read failed", reg);
+        }
+    }
 }
 
 void Tab5AudioCodec::PushReference(const int16_t* pcm, int samples) {

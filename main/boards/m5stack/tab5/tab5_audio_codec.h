@@ -51,6 +51,7 @@ private:
     std::vector<int16_t> raw4_;  // 4 槽原始帧（诊断 TDM 映射用）
     std::atomic<size_t> ref_wpos_{0};
 
+    void DumpEs7210Registers();
     void PushReference(const int16_t* pcm, int samples);
     void InjectReference(int16_t* dest, int samples);
 
