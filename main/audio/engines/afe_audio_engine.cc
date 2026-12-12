@@ -393,10 +393,8 @@ void AfeAudioEngine::ApplyAfeControls() {
     }
     // Tab5 has no live hardware reference on the RX reference channel, so AEC
     // with a silent reference over-suppresses the mic and kills the wake word.
-    // Keep AEC off; see also aec_init below.
-    if (codec_->input_reference()) {
-        afe_iface_->disable_aec(afe_data_);
-    }
+    // AEC is never initialized (aec_init = false); calling disable_aec() here
+    // would only log "AEC is not initialized".
 }
 
 void AfeAudioEngine::ApplyPendingReset() {
