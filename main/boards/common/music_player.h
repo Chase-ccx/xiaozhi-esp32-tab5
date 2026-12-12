@@ -42,11 +42,18 @@ public:
     bool PlayLiked();
     void Stop();
 
-    bool TogglePause();  // 返回切换后是否处于暂停
-// 和小智说话时先拿走播放（避免麦克风同时收到歌声被当成说话），说完自动接着放。
-void HoldForVoice();
-void ReleaseVoiceHold();
-bool IsVoiceHeld() const { return voice_hold_.load(); }
+    bool TogglePause();  // 返回切换后是否处于暂停；用户显式切换会同时取消语音占用
+    // 和小智说话时先拿走播放（避免麦克风同时收到歌声被当成说话），对话结束自动接着放。
+    void HoldForVoice();
+    void ReleaseVoiceHold();
+    bool IsVoiceHeld() const { return voice_hold_.load(); }
+    // 用户明确暂停/停止：取消占用，对话结束后不要再自动恢复播放。
+    void CancelVoiceHold();
+    // 对话中点歌/切歌：新歌先静音排队，本轮回复一结束立刻出声。
+    void DeferPlaybackUntilReply();
+    bool ResumeAfterReplyPending() const { return resume_after_reply_.load(); }
+    // 音乐正在真实出声（活跃、未暂停、未被对话占用）。
+    bool IsAudible() const { return active_.load() && !paused_.load() && !voice_hold_.load(); }
     bool Next();
     bool Previous();
 
@@ -110,7 +117,8 @@ private:
     std::atomic<bool> active_{false};
     std::atomic<bool> paused_{false};
     std::atomic<bool> voice_hold_{false};
-    std::atomic<bool> voice_hold_did_pause_{false};  // hold 时真的是我们按下的暂停  // 是我们为了说话而暂停的（说完要恢复）
+    std::atomic<bool> voice_hold_did_pause_{false};  // hold 时真的是我们按下的暂停（说完要恢复）
+    std::atomic<bool> resume_after_reply_{false};    // 回复一结束就恢复播放（点歌/切歌场景）
     std::atomic<uint32_t> position_ms_{0};
     std::atomic<uint32_t> duration_ms_{0};
     std::atomic<uint32_t> generation_{0};

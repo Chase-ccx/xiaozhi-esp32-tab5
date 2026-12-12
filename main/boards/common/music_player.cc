@@ -782,6 +782,10 @@ bool MusicPlayer::TogglePause() {
     }
     const bool next = !paused_.load();
     paused_.store(next);
+    // 用户（屏幕按钮/语音指令）显式切换后即最终状态：对话占用不再干预恢复。
+    voice_hold_.store(false);
+    voice_hold_did_pause_.store(false);
+    resume_after_reply_.store(false);
     ESP_LOGI(TAG, "%s", next ? "paused" : "resumed");
     return next;
 }
@@ -802,10 +806,24 @@ void MusicPlayer::ReleaseVoiceHold() {
     if (!voice_hold_.exchange(false)) {
         return;
     }
-    if (voice_hold_did_pause_.exchange(false)) {
+    // did_pause：唤醒时是我们按的暂停；resume_after_reply：对话中点歌/切歌在等出声。
+    const bool resume = voice_hold_did_pause_.exchange(false) | resume_after_reply_.exchange(false);
+    if (resume && active_.load()) {
         paused_.store(false);
         ESP_LOGI(TAG, "resumed after voice input");
     }
+}
+
+void MusicPlayer::CancelVoiceHold() {
+    voice_hold_.store(false);
+    voice_hold_did_pause_.store(false);
+    resume_after_reply_.store(false);
+}
+
+void MusicPlayer::DeferPlaybackUntilReply() {
+    // 不要求当前有歌在放：新点/新切的歌会在 StartTask 时读到 voice_hold_ 而静音排队。
+    voice_hold_.store(true);
+    resume_after_reply_.store(true);
 }
 
 bool MusicPlayer::Next() { return StartIndex(queue_index_.load() + 1); }

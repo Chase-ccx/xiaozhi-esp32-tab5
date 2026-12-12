@@ -192,7 +192,10 @@ ToolResult SearchWeb(const PropertyList& properties) {
     if (!LoadTavilyApiKey().empty()) {
         return SearchTavilyQuery(query);
     }
-    return std::unexpected("No web search provider is configured");
+    return std::unexpected(
+        "Web search is not configured on this device yet. Tell the user in Chinese: "
+        "搜索功能还没配置密钥，请在设备的 WiFi 配网设置页填入博查(Bocha)或 Tavily 的 API Key，"
+        "或在电脑上运行密钥推送脚本让设备自动取走密钥，配置后无需重启即可使用。");
 }
 
 void SetWebSearchToolEnabled(McpServer& server, bool enabled) {
@@ -342,9 +345,9 @@ void McpServer::AddCommonTools() {
     }
 #endif
 
-    if (McpTools::HasWebSearchProvider()) {
-        SetWebSearchToolEnabled(*this, true);
-    }
+    // 常注册：没配密钥时返回可操作的提示，模型能明确告知用户怎么配置，
+    // 而不是"没有搜索工具"被当成搜索坏了。
+    SetWebSearchToolEnabled(*this, true);
 
     // 本机音乐播放：自己解析音源、自己解码，不经过对话服务器。
     // 音乐播放：只在 ESP32-P4（Tab5）上编译进固件
@@ -352,17 +355,24 @@ void McpServer::AddCommonTools() {
     AddTool("self.music.play",
             "Play a song on this device's own speaker. The device looks the song up online and "
             "plays it locally, so the audio never goes through the server. Pass the song title, "
-            "optionally with the artist, e.g. `周杰伦 晴天`. Returns the resolved track name.",
+            "optionally with the artist, e.g. `周杰伦 晴天`. Returns the resolved track name. "
+            "Execute immediately; never ask the user to confirm. Afterwards reply with at most "
+            "one very short sentence (e.g. 好的，马上播放) and do not describe the song.",
             PropertyList({Property("keyword", kPropertyTypeString).SetMaxLength(120)}),
             [](const PropertyList& properties) -> ToolResult {
                 auto& player = MusicPlayer::GetInstance();
+                // 对话中先静音排队，本轮回复一结束立刻出声（application 在 tts stop 释放）。
+                player.DeferPlaybackUntilReply();
                 if (!player.Play(properties["keyword"].value<std::string>())) {
+                    player.CancelVoiceHold();
                     return std::unexpected(player.GetLastError());
                 }
                 return "Now playing: " + player.GetCurrentTitle();
             });
 
-    AddTool("self.music.stop", "Stop the music that is currently playing on this device.",
+    AddTool("self.music.stop",
+            "Stop the music that is currently playing on this device. Execute immediately; "
+            "never ask the user to confirm. Afterwards reply with at most one very short sentence.",
             PropertyList(), [](const PropertyList& properties) -> ReturnValue {
                 MusicPlayer::GetInstance().Stop();
                 return true;
@@ -372,10 +382,13 @@ void McpServer::AddCommonTools() {
             "Play a random song from the user's own NetEase Cloud Music liked-songs playlist "
             "(我喜欢的音乐). Use this when the user asks to play 我喜欢的歌 or something from their "
             "liked list. Requires the NetEase account to be logged in on this device; if login is "
-            "missing, call self.netease.login first.",
+            "missing, call self.netease.login first. Execute immediately; never ask the user to "
+            "confirm. Afterwards reply with at most one very short sentence.",
             PropertyList(), [](const PropertyList& properties) -> ToolResult {
                 auto& player = MusicPlayer::GetInstance();
+                player.DeferPlaybackUntilReply();
                 if (!player.PlayLiked()) {
+                    player.CancelVoiceHold();
                     return std::unexpected(player.GetLastError());
                 }
                 return "Now playing: " + player.GetCurrentTitle();
@@ -411,38 +424,62 @@ void McpServer::AddCommonTools() {
 
     AddTool("self.music.control",
             "Control the music playing on this device. action is one of: pause, resume, next, "
-            "previous, stop, status. Use status when the user asks what is playing right now.",
+            "previous, stop, status. Use status when the user asks what is playing right now. "
+            "Execute the action immediately; never ask the user to confirm. Afterwards reply with "
+            "at most one very short sentence (e.g. 好的 / 已暂停) and do not repeat track details "
+            "unless the user asked for status.",
             PropertyList({Property("action", kPropertyTypeString).SetMaxLength(16)}),
             [](const PropertyList& properties) -> ToolResult {
                 auto& player = MusicPlayer::GetInstance();
                 const auto action = properties["action"].value<std::string>();
 
                 if (action == "pause" || action == "resume") {
-                    auto snapshot = player.GetSnapshot();
                     const bool want_paused = action == "pause";
-                    if (snapshot.active && snapshot.paused != want_paused) {
-                        player.TogglePause();
-                        snapshot = player.GetSnapshot();
-                    }
-                    if (snapshot.paused) {
+                    if (want_paused) {
+                        if (player.IsVoiceHeld()) {
+                            // 对话占用已把音乐静音；用户要的是暂停 → 对话结束后不要自动恢复。
+                            player.CancelVoiceHold();
+                            return std::string("已暂停");
+                        }
+                        auto snapshot = player.GetSnapshot();
+                        if (snapshot.active && !snapshot.paused) {
+                            player.TogglePause();
+                        }
                         return std::string("已暂停");
+                    }
+                    // resume：先释放对话占用（占用按过暂停的话立即恢复播放）。
+                    if (player.IsVoiceHeld()) {
+                        player.ReleaseVoiceHold();
+                    }
+                    auto snapshot = player.GetSnapshot();
+                    if (snapshot.active && snapshot.paused) {
+                        player.TogglePause();
+                    }
+                    snapshot = player.GetSnapshot();
+                    if (!snapshot.active || snapshot.paused) {
+                        return std::string("当前没有在播放");
                     }
                     return std::string("正在播放：") + snapshot.title;
                 }
                 if (action == "next") {
+                    player.DeferPlaybackUntilReply();
                     if (!player.Next()) {
+                        player.CancelVoiceHold();
                         return std::unexpected(std::string("后面没有歌了"));
                     }
                     return std::string("切到下一首：") + player.GetCurrentTitle();
                 }
                 if (action == "previous") {
+                    player.DeferPlaybackUntilReply();
                     if (!player.Previous()) {
+                        player.CancelVoiceHold();
                         return std::unexpected(std::string("前面没有歌了"));
                     }
                     return std::string("切到上一首：") + player.GetCurrentTitle();
                 }
                 if (action == "stop") {
                     player.Stop();
+                    player.CancelVoiceHold();
                     return std::string("已停止播放");
                 }
                 if (action == "status") {
