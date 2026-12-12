@@ -130,7 +130,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    afe_config->aec_init = false;  // no hardware reference on Tab5; AEC would suppress the mic
+    // AEC is initialized (matching upstream) but never re-enabled at runtime: on Tab5
+    // there is no live hardware reference on the RX reference channel, so an active AEC
+    // with a silent reference over-suppresses the microphone and kills the wake word.
+    afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
