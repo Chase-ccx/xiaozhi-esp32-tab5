@@ -130,10 +130,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    // AEC is initialized (matching upstream) but never re-enabled at runtime: on Tab5
-    // there is no live hardware reference on the RX reference channel, so an active AEC
+    // Tab5 has no live hardware reference on the RX reference channel, so an active AEC
     // with a silent reference over-suppresses the microphone and kills the wake word.
-    afe_config->aec_init = codec_->input_reference();
+    // Keep AEC fully off on this fork.
+    afe_config->aec_init = false;
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
@@ -206,9 +206,6 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     if (wake_detector_ == WakeDetector::kWakeNet) {
         afe_iface_->disable_wakenet(afe_data_);
-    }
-    if (codec_->input_reference()) {
-        afe_iface_->disable_aec(afe_data_);
     }
     afe_iface_->print_pipeline(afe_data_);
 
@@ -458,17 +455,6 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 #if CONFIG_SEND_WAKE_WORD_DATA
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
-    static uint32_t fetch_count = 0;
-    static int last_vad = -1;
-    fetch_count++;
-    if (fetch_count % 500 == 0) {
-        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d", (unsigned)fetch_count,
-                 (int)result->wakeup_state, (int)result->vad_state);
-    }
-    if ((int)result->vad_state != last_vad) {
-        last_vad = (int)result->vad_state;
-        ESP_LOGI(TAG, "AFE vad_state -> %d", last_vad);
-    }
     if (result->wakeup_state != WAKENET_DETECTED) {
         return;
     }
@@ -479,8 +465,6 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
         return;
     }
 
-    ESP_LOGI(TAG, "WAKENET: detected \"%s\" (model index %d)", wake_words_[model_index].c_str(),
-             result->wakenet_model_index);
     last_detected_wake_word_ = wake_words_[model_index];
     xEventGroupClearBits(event_group_, kWakeWordEnabled);
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
