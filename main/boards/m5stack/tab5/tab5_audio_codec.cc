@@ -353,56 +353,27 @@ int Tab5AudioCodec::Read(int16_t* dest, int samples) {
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
     InjectReference(dest, samples);
 
-    // ---- 临时实验：扫 ES7210 增益与 MICBIAS，观察麦克风电平 ----
-    static int exp_step = 0;
-    static int exp_reads = 0;
-    static int64_t exp_sum = 0;
-    static int exp_max = 0;
-    static int exp_frames = 0;
-    if (exp_step < 8) {
+    // ---- 临时诊断：每秒打印一次麦克风电平（均值/峰值），不做任何寄存器写 ----
+    if (samples > 0) {
+        static int64_t sum = 0;
+        static int peak = 0;
+        static int frames = 0;
+        static int reads = 0;
         for (int i = 0; i < samples; i += 2) {
             const int16_t v = dest[i];
             const int a = (v < 0) ? -v : v;
-            exp_sum += a;
-            if (a > exp_max) {
-                exp_max = a;
+            sum += a;
+            if (a > peak) {
+                peak = a;
             }
-            ++exp_frames;
+            ++frames;
         }
-        if (++exp_reads >= 100) {
-            const int mean = exp_frames > 0 ? (int)(exp_sum / exp_frames) : 0;
-            ESP_LOGW(TAG, "MIC exp step=%d mean=%d max=%d", exp_step, mean, exp_max);
-            exp_reads = 0;
-            exp_sum = 0;
-            exp_max = 0;
-            exp_frames = 0;
-            uint8_t v = 0;
-            switch (exp_step) {
-                case 1: v = 0x18; break;
-                case 2: v = 0x20; break;
-                case 3: v = 0x28; break;
-                case 4: v = 0x30; break;
-                case 5: v = 0x38; break;
-                default: break;
-            }
-            if (exp_step >= 1 && exp_step <= 5 && in_ctrl_if_ != nullptr) {
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x43, 1, &v, 1);
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x44, 1, &v, 1);
-                ESP_LOGW(TAG, "MIC exp set gain reg 0x43/0x44 = 0x%02X", v);
-            }
-            if (exp_step == 6 && in_ctrl_if_ != nullptr) {
-                uint8_t on = 0xFF;
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x4B, 1, &on, 1);
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x4C, 1, &on, 1);
-                ESP_LOGW(TAG, "MIC exp set 0x4B/0x4C = 0xFF");
-            }
-            if (exp_step == 7 && in_ctrl_if_ != nullptr) {
-                uint8_t off = 0x00;
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x4B, 1, &off, 1);
-                in_ctrl_if_->write_reg(in_ctrl_if_, 0x4C, 1, &off, 1);
-                ESP_LOGW(TAG, "MIC exp restore 0x4B/0x4C = 0x00");
-            }
-            ++exp_step;
+        if (++reads >= 100) {
+            ESP_LOGW(TAG, "MIC meter mean=%d peak=%d", frames > 0 ? (int)(sum / frames) : 0, peak);
+            sum = 0;
+            peak = 0;
+            frames = 0;
+            reads = 0;
         }
     }
     return samples;
