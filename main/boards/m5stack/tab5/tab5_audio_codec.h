@@ -25,6 +25,8 @@ private:
 
     esp_codec_dev_handle_t output_dev_ = nullptr;
     bool tx_dev_open_ = false;
+    int tx_channels_ = 1;
+    std::vector<int16_t> tx_buffer_;
     esp_codec_dev_handle_t input_dev_ = nullptr;
 
     // 输出侧听感处理链（EQ + DRC + 软限幅），见 tab5_audio_dsp.h。

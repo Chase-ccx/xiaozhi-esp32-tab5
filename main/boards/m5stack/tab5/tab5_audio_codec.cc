@@ -318,7 +318,7 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
         // Play 16bit 1 channel
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
-            .channel = 1,
+            .channel = 2,
             .channel_mask = 0,
             .sample_rate = (uint32_t)output_sample_rate_,
             .mclk_multiple = 0,
@@ -326,6 +326,7 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
         if (!tx_dev_open_) {
             ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
             tx_dev_open_ = true;
+            tx_channels_ = (int)fs.channel;
         }
         ESP_LOGI(TAG, "DIAG output open: ch=%d rate=%d", (int)fs.channel, (int)fs.sample_rate);
         ConfigureEs8388AnalogStage();
@@ -469,6 +470,20 @@ int Tab5AudioCodec::Write(const int16_t* data, int samples) {
         pcm = sw_buffer_.data();
     }
     PushReference(pcm, samples);
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)pcm, samples * sizeof(int16_t)));
+    if (tx_channels_ == 2) {
+        // Duplex stream: TX must stay 2 channels to match the RX configuration.
+        if (tx_buffer_.size() < (size_t)samples * 2) {
+            tx_buffer_.resize((size_t)samples * 2);
+        }
+        for (int i = 0; i < samples; ++i) {
+            tx_buffer_[i * 2] = pcm[i];
+            tx_buffer_[i * 2 + 1] = pcm[i];
+        }
+        ESP_ERROR_CHECK_WITHOUT_ABORT(
+            esp_codec_dev_write(output_dev_, (void*)tx_buffer_.data(), samples * 2 * sizeof(int16_t)));
+    } else {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)pcm,
+                                                          samples * sizeof(int16_t)));
+    }
     return samples;
 }
