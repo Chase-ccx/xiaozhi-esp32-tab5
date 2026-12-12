@@ -440,6 +440,7 @@ void McpServer::AddCommonTools() {
                     player.CancelVoiceHold();
                     return std::unexpected(player.GetLastError());
                 }
+                Application::GetInstance().SyncMusicAudioPolicy();
                 return "Now playing: " + player.GetCurrentTitle();
             });
 
@@ -464,6 +465,7 @@ void McpServer::AddCommonTools() {
                     player.CancelVoiceHold();
                     return std::unexpected(player.GetLastError());
                 }
+                Application::GetInstance().SyncMusicAudioPolicy();
                 return "Now playing: " + player.GetCurrentTitle();
             });
 
@@ -532,6 +534,7 @@ void McpServer::AddCommonTools() {
                     if (!snapshot.active || snapshot.paused) {
                         return std::string("当前没有在播放");
                     }
+                    Application::GetInstance().SyncMusicAudioPolicy();
                     return std::string("正在播放：") + snapshot.title;
                 }
                 if (action == "next") {
@@ -540,6 +543,7 @@ void McpServer::AddCommonTools() {
                         player.CancelVoiceHold();
                         return std::unexpected(std::string("后面没有歌了"));
                     }
+                    Application::GetInstance().SyncMusicAudioPolicy();
                     return std::string("切到下一首：") + player.GetCurrentTitle();
                 }
                 if (action == "previous") {
@@ -548,6 +552,7 @@ void McpServer::AddCommonTools() {
                         player.CancelVoiceHold();
                         return std::unexpected(std::string("前面没有歌了"));
                     }
+                    Application::GetInstance().SyncMusicAudioPolicy();
                     return std::string("切到上一首：") + player.GetCurrentTitle();
                 }
                 if (action == "stop") {

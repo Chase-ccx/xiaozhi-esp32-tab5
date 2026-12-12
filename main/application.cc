@@ -335,6 +335,21 @@ void Application::Run() {
             display->UpdateStatusBar();
 
             TickMusicVoiceRelease(GetDeviceState() == kDeviceStateIdle);
+            SyncMusicAudioPolicy();
+            // While music plays out loud the microphone feeds the song into ASR, the server
+            // VAD treats it as speech and the session sits in listening, where the wake word
+            // is disabled.  After two such seconds close the session so the wake word comes
+            // back; the song keeps playing.
+            if (GetDeviceState() == kDeviceStateListening && MusicAudibleForWake()) {
+                if (++music_listen_ticks_ >= 2) {
+                    music_listen_ticks_ = 0;
+                    ESP_LOGW(TAG, "music audible in listening: closing session, music keeps playing");
+                    SendStopListening();
+                    SetDeviceState(kDeviceStateIdle);
+                }
+            } else {
+                music_listen_ticks_ = 0;
+            }
 
             // Print debug info every 10 seconds
             if (clock_ticks_ % 10 == 0) {
@@ -1160,6 +1175,28 @@ void Application::HandleStateChangedEvent() {
         default:
             // Do nothing
             break;
+    }
+    SyncMusicAudioPolicy();
+}
+
+void Application::SyncMusicAudioPolicy() {
+    const bool listening = GetDeviceState() == kDeviceStateListening;
+    const bool audible = listening && MusicAudibleForWake();
+    if (audible) {
+        if (!music_asr_muted_) {
+            music_asr_muted_ = true;
+            ESP_LOGW(TAG, "music audible while listening: ASR muted, wake word stays active");
+            audio_service_.EnableVoiceProcessing(false);
+            audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+        }
+        return;
+    }
+    if (music_asr_muted_) {
+        music_asr_muted_ = false;
+        if (listening) {
+            ESP_LOGI(TAG, "music no longer audible: ASR restored");
+            audio_service_.EnableVoiceProcessing(true);
+        }
     }
 }
 

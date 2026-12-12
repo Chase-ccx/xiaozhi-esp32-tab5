@@ -120,6 +120,11 @@ public:
     AecMode GetAecMode() const { return aec_mode_; }
     void PlaySound(const std::string_view& sound);
     AudioService& GetAudioService() { return audio_service_; }
+
+    // Music playing out loud keeps the microphone busy with the song; the server VAD
+    // then believes the user talks forever and the session parks in listening, where
+    // the wake word is off.  Called from the clock and every state change.
+    void SyncMusicAudioPolicy();
     
     /**
      * Reset protocol resources (thread-safe)
@@ -158,6 +163,8 @@ private:
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
+    bool music_asr_muted_ = false;   // ASR muted because music is audible
+    int music_listen_ticks_ = 0;     // seconds spent listening while music plays
     TaskHandle_t activation_task_handle_ = nullptr;
 
 
