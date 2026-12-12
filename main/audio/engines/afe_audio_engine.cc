@@ -130,7 +130,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    afe_config->aec_init = false;  // TEMP experiment: AEC with a silent reference may starve wakenet
+    afe_config->aec_init = false;  // no hardware reference on Tab5; AEC would suppress the mic
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
@@ -386,20 +386,16 @@ void AfeAudioEngine::ApplyAfeControls() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if (wake_detector_ == WakeDetector::kWakeNet) {
         if (bits & kWakeWordEnabled) {
-            ESP_LOGW(TAG, "DIAG ApplyAfeControls: enable_wakenet (bits=0x%x)", (unsigned)bits);
             afe_iface_->enable_wakenet(afe_data_);
         } else {
-            ESP_LOGW(TAG, "DIAG ApplyAfeControls: disable_wakenet (bits=0x%x)", (unsigned)bits);
             afe_iface_->disable_wakenet(afe_data_);
         }
-    } else {
-        ESP_LOGW(TAG, "DIAG ApplyAfeControls: detector=%d (not WakeNet)", (int)wake_detector_);
     }
+    // Tab5 has no live hardware reference on the RX reference channel, so AEC
+    // with a silent reference over-suppresses the mic and kills the wake word.
+    // Keep AEC off; see also aec_init below.
     if (codec_->input_reference()) {
-        const bool enable_aec = (bits & kWakeWordEnabled) ||
-                                (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
-        (void)enable_aec;
-        afe_iface_->disable_aec(afe_data_);  // TEMP experiment
+        afe_iface_->disable_aec(afe_data_);
     }
 }
 
@@ -465,9 +461,8 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     static int last_vad = -1;
     fetch_count++;
     if (fetch_count % 500 == 0) {
-        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d bits=0x%x", (unsigned)fetch_count,
-                 (int)result->wakeup_state, (int)result->vad_state,
-                 (unsigned)xEventGroupGetBits(event_group_));
+        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d", (unsigned)fetch_count,
+                 (int)result->wakeup_state, (int)result->vad_state);
     }
     if ((int)result->vad_state != last_vad) {
         last_vad = (int)result->vad_state;

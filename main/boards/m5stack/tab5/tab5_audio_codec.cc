@@ -298,13 +298,8 @@ void Tab5AudioCodec::EnableInput(bool enable) {
             fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
         }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
-        DumpEs7210Registers();
-        ESP_LOGI(TAG, "DIAG input open: ch=%d mask=0x%02x rate=%d",
-                 (int)fs.channel, (unsigned)fs.channel_mask, (int)fs.sample_rate);
         ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
-        DumpEs7210Registers();
     } else {
-        ESP_LOGI(TAG, "DIAG input close");
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
     }
     AudioCodec::EnableInput(enable);
@@ -328,7 +323,6 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
             tx_dev_open_ = true;
             tx_channels_ = (int)fs.channel;
         }
-        ESP_LOGI(TAG, "DIAG output open: ch=%d rate=%d", (int)fs.channel, (int)fs.sample_rate);
         ConfigureEs8388AnalogStage();
         // 硬件通道固定 0dB：音量由 Write() 里的软件增益控制，见 SetOutputVolume()。
         ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, 100));
@@ -348,10 +342,7 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
         // kills the microphone (and the wake word) until the next reboot. Keep the
         // device open while the input side is running; Write() is a no-op anyway
         // because output_enabled_ is false.
-        if (input_enabled_) {
-            ESP_LOGW(TAG, "output disabled, keep duplex I2S open for RX");
-        } else {
-            ESP_LOGI(TAG, "DIAG output close");
+        if (!input_enabled_) {
             ESP_ERROR_CHECK(esp_codec_dev_close(output_dev_));
             tx_dev_open_ = false;
         }
@@ -364,34 +355,6 @@ int Tab5AudioCodec::Read(int16_t* dest, int samples) {
         return samples;
     }
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
-    // TEMP(v34): software reference injection disabled to isolate the wake-word failure.
-    // InjectReference(dest, samples);
-
-    // TEMP(v34): per-channel meter (ch0 vs ch1), no register writes.
-    if (samples > 0) {
-        static int64_t sum0 = 0, sum1 = 0;
-        static int peak0 = 0, peak1 = 0;
-        static int frames = 0;
-        static int reads = 0;
-        for (int i = 0; i + 1 < samples; i += 2) {
-            const int a0 = dest[i] < 0 ? -dest[i] : dest[i];
-            const int a1 = dest[i + 1] < 0 ? -dest[i + 1] : dest[i + 1];
-            sum0 += a0;
-            sum1 += a1;
-            if (a0 > peak0) peak0 = a0;
-            if (a1 > peak1) peak1 = a1;
-            ++frames;
-        }
-        if (++reads >= 100) {
-            ESP_LOGW(TAG, "MIC meter ch0 mean=%d peak=%d | ch1 mean=%d peak=%d",
-                     frames > 0 ? (int)(sum0 / frames) : 0, peak0,
-                     frames > 0 ? (int)(sum1 / frames) : 0, peak1);
-            sum0 = sum1 = 0;
-            peak0 = peak1 = 0;
-            frames = 0;
-            reads = 0;
-        }
-    }
     return samples;
 }
 
