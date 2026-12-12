@@ -323,7 +323,10 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
             .sample_rate = (uint32_t)output_sample_rate_,
             .mclk_multiple = 0,
         };
-        ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
+        if (!tx_dev_open_) {
+            ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
+            tx_dev_open_ = true;
+        }
         ESP_LOGI(TAG, "DIAG output open: ch=%d rate=%d", (int)fs.channel, (int)fs.sample_rate);
         ConfigureEs8388AnalogStage();
         // 硬件通道固定 0dB：音量由 Write() 里的软件增益控制，见 SetOutputVolume()。
@@ -340,8 +343,17 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
     } else {
         // 注意：这里不关闭 DSP。句柄留着，下次 EnableOutput(true) 直接复用；
         // 生命周期由析构函数负责。
-        ESP_LOGI(TAG, "DIAG output close");
-        ESP_ERROR_CHECK(esp_codec_dev_close(output_dev_));
+        // Duplex I2S: closing TX disables the shared channel and stalls RX, which
+        // kills the microphone (and the wake word) until the next reboot. Keep the
+        // device open while the input side is running; Write() is a no-op anyway
+        // because output_enabled_ is false.
+        if (input_enabled_) {
+            ESP_LOGW(TAG, "output disabled, keep duplex I2S open for RX");
+        } else {
+            ESP_LOGI(TAG, "DIAG output close");
+            ESP_ERROR_CHECK(esp_codec_dev_close(output_dev_));
+            tx_dev_open_ = false;
+        }
     }
     AudioCodec::EnableOutput(enable);
 }
