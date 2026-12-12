@@ -16,6 +16,8 @@
 #include <esp_log.h>
 #include <arpa/inet.h>
 #include <cJSON.h>
+#include <esp_timer.h>
+
 #include <algorithm>
 #include <cstring>
 #include <limits>
@@ -41,12 +43,28 @@ static void TickMusicVoiceRelease(bool idle) {
         ReleaseMusicVoiceHold();
     }
 }
+static bool MusicResumePending() { return MusicPlayer::GetInstance().ResumeAfterReplyPending(); }
+static bool MusicAudibleForWake() { return MusicPlayer::GetInstance().IsAudible(); }
+static int64_t s_music_wake_us = 0;
+// 放歌时歌声经常误触发唤醒词：8 秒内连续两次唤醒才认为是真人叫小智。
+static bool MusicWakeConfirmed() {
+    const int64_t now = esp_timer_get_time();
+    if (s_music_wake_us != 0 && now - s_music_wake_us <= 8000000) {
+        s_music_wake_us = 0;
+        return true;
+    }
+    s_music_wake_us = now;
+    return false;
+}
 #else
 static bool MusicPlayingForVoice() { return false; }
 static bool MusicVoiceHeld() { return false; }
 static void HoldMusicForVoice() {}
 static void ReleaseMusicVoiceHold() {}
 static void TickMusicVoiceRelease(bool) {}
+static bool MusicResumePending() { return false; }
+static bool MusicAudibleForWake() { return false; }
+static bool MusicWakeConfirmed() { return false; }
 #endif
 
 
@@ -698,7 +716,11 @@ void Application::InitializeProtocol() {
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
                     if (GetDeviceState() == kDeviceStateSpeaking) {
-                        if (MusicPlayingForVoice() && !MusicVoiceHeld()) {
+                        if (MusicVoiceHeld() && MusicResumePending()) {
+                            // 对话中点歌/切歌/恢复播放：回复一结束立刻收尾对话放出声音。
+                            SetDeviceState(kDeviceStateIdle);
+                            ReleaseMusicVoiceHold();
+                        } else if (MusicPlayingForVoice() && !MusicVoiceHeld()) {
                             // 歌在出声时不能回到 listening：麦克风会把歌声当说话送去识别。
                             // 已被唤醒 hold 住（静音）时走正常流程，保证连续对话。
                             SetDeviceState(kDeviceStateIdle);
@@ -976,15 +998,22 @@ void Application::HandleWakeWordDetectedEvent() {
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
     // 正在放歌时被唤醒：先把音乐暂停，否则 ASR 会同时听到歌声。
+    const bool music_audible = MusicAudibleForWake();
+    if (music_audible && state == kDeviceStateIdle && !MusicWakeConfirmed()) {
+        // 歌声常误触发唤醒词：第一次唤醒只记录时间，8 秒内第二次唤醒才响应。
+        ESP_LOGI(TAG, "wake during music: waiting for a second wake within 8s");
+        audio_service_.EnableWakeWordDetection(true);
+        return;
+    }
     if (MusicPlayingForVoice()) {
         HoldMusicForVoice();
     }
 
     if (state == kDeviceStateIdle) {
-        BeginWakeWordInvoke(wake_word);
+        BeginWakeWordInvoke(wake_word, /*include_wake_audio=*/!music_audible);
     } else if (state == kDeviceStateNotifying) {
         StopNotification();
-        BeginWakeWordInvoke(wake_word);
+        BeginWakeWordInvoke(wake_word, /*include_wake_audio=*/!music_audible);
     } else if (state == kDeviceStateSpeaking || state == kDeviceStateListening) {
         AbortSpeaking(kAbortReasonWakeWordDetected);
         // Clear send queue to avoid sending residues to server
@@ -1008,9 +1037,14 @@ void Application::HandleWakeWordDetectedEvent() {
     }
 }
 
-void Application::BeginWakeWordInvoke(const std::string& wake_word) {
+void Application::BeginWakeWordInvoke(const std::string& wake_word, bool include_wake_audio) {
     // Must run in the main task with the device in idle state
-    audio_service_.EncodeWakeWord();
+    if (include_wake_audio) {
+        audio_service_.EncodeWakeWord();
+    } else {
+        // 唤醒前 ~2s 缓存里全是歌词（放歌误触发场景），送给服务器会被当成用户说话。
+        ESP_LOGI(TAG, "skip wake-word audio (music was audible)");
+    }
 
     // Always pass through the connecting state, even if the audio channel is
     // already opened. ContinueWakeWordInvoke() rejects any other state, so
