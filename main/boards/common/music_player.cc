@@ -766,7 +766,9 @@ bool MusicPlayer::PlayLiked() {
 
 void MusicPlayer::Stop() {
     generation_.fetch_add(1);  // 让正在跑的任务看到代数变化后退出
-    for (int i = 0; i < 150 && task_ != nullptr; ++i) {
+    // 最多等 1 秒：Stop 会在 MCP 工具调用里同步执行，等太久服务器会当成工具卡死。
+    // 超时后旧任务也会在下一次代数检查时自己停声并退出，尾部有代数守卫不会误清新状态。
+    for (int i = 0; i < 50 && task_ != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     if (task_ != nullptr) {
