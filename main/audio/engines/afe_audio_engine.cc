@@ -460,6 +460,17 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
 #if CONFIG_SEND_WAKE_WORD_DATA
     wake_word_audio_cache_.Store(result->data, result->data_size / sizeof(int16_t));
 #endif
+    static uint32_t fetch_count = 0;
+    static int last_vad = -1;
+    fetch_count++;
+    if (fetch_count % 500 == 0) {
+        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d", (unsigned)fetch_count,
+                 (int)result->wakeup_state, (int)result->vad_state);
+    }
+    if ((int)result->vad_state != last_vad) {
+        last_vad = (int)result->vad_state;
+        ESP_LOGI(TAG, "AFE vad_state -> %d", last_vad);
+    }
     if (result->wakeup_state != WAKENET_DETECTED) {
         return;
     }
@@ -470,6 +481,8 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
         return;
     }
 
+    ESP_LOGI(TAG, "WAKENET: detected \"%s\" (model index %d)", wake_words_[model_index].c_str(),
+             result->wakenet_model_index);
     last_detected_wake_word_ = wake_words_[model_index];
     xEventGroupClearBits(event_group_, kWakeWordEnabled);
     // UpdateActiveState marks the AFE controls dirty; the next loop iteration
