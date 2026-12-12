@@ -351,27 +351,30 @@ int Tab5AudioCodec::Read(int16_t* dest, int samples) {
         return samples;
     }
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
-    InjectReference(dest, samples);
+    // TEMP(v34): software reference injection disabled to isolate the wake-word failure.
+    // InjectReference(dest, samples);
 
-    // ---- 临时诊断：每秒打印一次麦克风电平（均值/峰值），不做任何寄存器写 ----
+    // TEMP(v34): per-channel meter (ch0 vs ch1), no register writes.
     if (samples > 0) {
-        static int64_t sum = 0;
-        static int peak = 0;
+        static int64_t sum0 = 0, sum1 = 0;
+        static int peak0 = 0, peak1 = 0;
         static int frames = 0;
         static int reads = 0;
-        for (int i = 0; i < samples; i += 2) {
-            const int16_t v = dest[i];
-            const int a = (v < 0) ? -v : v;
-            sum += a;
-            if (a > peak) {
-                peak = a;
-            }
+        for (int i = 0; i + 1 < samples; i += 2) {
+            const int a0 = dest[i] < 0 ? -dest[i] : dest[i];
+            const int a1 = dest[i + 1] < 0 ? -dest[i + 1] : dest[i + 1];
+            sum0 += a0;
+            sum1 += a1;
+            if (a0 > peak0) peak0 = a0;
+            if (a1 > peak1) peak1 = a1;
             ++frames;
         }
         if (++reads >= 100) {
-            ESP_LOGW(TAG, "MIC meter mean=%d peak=%d", frames > 0 ? (int)(sum / frames) : 0, peak);
-            sum = 0;
-            peak = 0;
+            ESP_LOGW(TAG, "MIC meter ch0 mean=%d peak=%d | ch1 mean=%d peak=%d",
+                     frames > 0 ? (int)(sum0 / frames) : 0, peak0,
+                     frames > 0 ? (int)(sum1 / frames) : 0, peak1);
+            sum0 = sum1 = 0;
+            peak0 = peak1 = 0;
             frames = 0;
             reads = 0;
         }
