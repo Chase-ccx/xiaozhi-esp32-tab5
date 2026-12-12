@@ -344,7 +344,7 @@ void Application::Run() {
                 if (++music_listen_ticks_ >= 2) {
                     music_listen_ticks_ = 0;
                     ESP_LOGW(TAG, "music audible in listening: closing session, music keeps playing");
-                    SendStopListening();
+                    StopListening();
                     SetDeviceState(kDeviceStateIdle);
                 }
             } else {
