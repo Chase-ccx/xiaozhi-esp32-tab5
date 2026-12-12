@@ -45,17 +45,6 @@ static void TickMusicVoiceRelease(bool idle) {
 }
 static bool MusicResumePending() { return MusicPlayer::GetInstance().ResumeAfterReplyPending(); }
 static bool MusicAudibleForWake() { return MusicPlayer::GetInstance().IsAudible(); }
-static int64_t s_music_wake_us = 0;
-// 放歌时歌声经常误触发唤醒词：8 秒内连续两次唤醒才认为是真人叫小智。
-static bool MusicWakeConfirmed() {
-    const int64_t now = esp_timer_get_time();
-    if (s_music_wake_us != 0 && now - s_music_wake_us <= 8000000) {
-        s_music_wake_us = 0;
-        return true;
-    }
-    s_music_wake_us = now;
-    return false;
-}
 #else
 static bool MusicPlayingForVoice() { return false; }
 static bool MusicVoiceHeld() { return false; }
@@ -64,7 +53,6 @@ static void ReleaseMusicVoiceHold() {}
 static void TickMusicVoiceRelease(bool) {}
 static bool MusicResumePending() { return false; }
 static bool MusicAudibleForWake() { return false; }
-static bool MusicWakeConfirmed() { return false; }
 #endif
 
 
@@ -997,14 +985,10 @@ void Application::HandleWakeWordDetectedEvent() {
     auto wake_word = audio_service_.GetLastWakeWord();
     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
 
-    // 正在放歌时被唤醒：先把音乐暂停，否则 ASR 会同时听到歌声。
+    // 正在放歌时被唤醒：单次唤醒立即响应；先暂停音乐，否则 ASR 会同时听到歌声。
+    // 防"和音乐对话"靠两点：唤醒即 Hold 音乐（对话期间无声源），且跳过唤醒前
+    // 缓存音频（歌词不进 ASR）。
     const bool music_audible = MusicAudibleForWake();
-    if (music_audible && state == kDeviceStateIdle && !MusicWakeConfirmed()) {
-        // 歌声常误触发唤醒词：第一次唤醒只记录时间，8 秒内第二次唤醒才响应。
-        ESP_LOGI(TAG, "wake during music: waiting for a second wake within 8s");
-        audio_service_.EnableWakeWordDetection(true);
-        return;
-    }
     if (MusicPlayingForVoice()) {
         HoldMusicForVoice();
     }

@@ -27,6 +27,8 @@ namespace {
 constexpr char kWebSearchToolName[] = "self.web.search";
 constexpr char kTavilyApiKeyNvsKey[] = "tavily_api_key";
 constexpr char kBochaApiKeyNvsKey[] = "bocha_api_key";
+// NVS key 名最长 15 字符，"deepseek_api_key" 超长，用 "deepseek_key"。
+constexpr char kDeepSeekApiKeyNvsKey[] = "deepseek_key";
 
 bool IsValidApiKey(std::string_view key, std::size_t max_length) {
     return key.size() <= max_length &&
@@ -55,6 +57,10 @@ std::string LoadTavilyApiKey() {
 
 std::string LoadBochaApiKey() {
     return LoadApiKey(kBochaApiKeyNvsKey, McpTools::kBochaApiKeyMaxLength);
+}
+
+std::string LoadDeepSeekApiKey() {
+    return LoadApiKey(kDeepSeekApiKeyNvsKey, McpTools::kDeepSeekApiKeyMaxLength);
 }
 
 esp_err_t StoreApiKey(const char* nvs_key, const std::string& key, std::size_t max_length) {
@@ -180,12 +186,66 @@ ToolResult SearchBochaQuery(const std::string& query) {
     return std::move(*result);
 }
 
+ToolResult SearchDeepSeekQuery(const std::string& query) {
+    auto key = LoadDeepSeekApiKey();
+    if (key.empty()) {
+        return std::unexpected("DeepSeek API key has been cleared");
+    }
+
+    // DeepSeek 搜索接口限制 query 最长 128 个 Unicode 字符；按字节截断只会更短，安全。
+    const std::string clamped = TruncateUtf8(query, 128);
+    CJsonUniquePtr request(cJSON_CreateObject());
+    if (!request || !cJSON_AddStringToObject(request.get(), "query", clamped.c_str()) ||
+        !cJSON_AddNumberToObject(request.get(), "count", 5) ||
+        !cJSON_AddBoolToObject(request.get(), "need_content", false)) {
+        return std::unexpected("Could not create DeepSeek request");
+    }
+    CJsonStringUniquePtr body(cJSON_PrintUnformatted(request.get()));
+    if (!body) {
+        return std::unexpected("Could not encode DeepSeek request");
+    }
+
+    auto network = Board::GetInstance().GetNetwork();
+    auto http = network ? network->CreateHttp(4) : nullptr;
+    if (!http) {
+        return std::unexpected("Network unavailable");
+    }
+    http->SetTimeout(8000);
+    http->SetHeader("Content-Type", "application/json");
+    http->SetHeader("Authorization", "Bearer " + key);
+    http->SetContent(std::string(body.get()));
+    if (auto opened = http->Open("POST", "https://api.deepseek.com/v1/tools/search"); !opened) {
+        return std::unexpected("Could not connect to DeepSeek: " + opened.error().ToString());
+    }
+
+    auto status = http->GetStatusCode();
+    if (!status) {
+        return std::unexpected("Could not read DeepSeek status: " + status.error().ToString());
+    }
+    if (*status != 200) {
+        return std::unexpected("DeepSeek returned HTTP " + std::to_string(*status));
+    }
+    auto response = ReadBounded(*http, kMaxWebSearchResponseBytes);
+    http->Close();
+    if (!response) {
+        return std::unexpected(std::move(response.error()));
+    }
+    auto result = FormatDeepSeekWebSearchResults(*response, query);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    return std::move(*result);
+}
+
 ToolResult SearchWeb(const PropertyList& properties) {
     auto query = properties["query"].value<std::string>();
     if (query.find_first_not_of(" \t\r\n") == std::string::npos) {
         return std::unexpected("Enter a search query");
     }
-    // 国内环境优先博查（中文结果和可达性都更好），没配就退回 Tavily。
+    // 优先 DeepSeek Search（用户指定），其次博查（国内可达、中文好），最后 Tavily。
+    if (!LoadDeepSeekApiKey().empty()) {
+        return SearchDeepSeekQuery(query);
+    }
     if (!LoadBochaApiKey().empty()) {
         return SearchBochaQuery(query);
     }
@@ -194,7 +254,7 @@ ToolResult SearchWeb(const PropertyList& properties) {
     }
     return std::unexpected(
         "Web search is not configured on this device yet. Tell the user in Chinese: "
-        "搜索功能还没配置密钥，请在设备的 WiFi 配网设置页填入博查(Bocha)或 Tavily 的 API Key，"
+        "搜索功能还没配置密钥，请在设备的 WiFi 配网设置页填入 DeepSeek、博查(Bocha)或 Tavily 的 API Key，"
         "或在电脑上运行密钥推送脚本让设备自动取走密钥，配置后无需重启即可使用。");
 }
 
@@ -216,7 +276,11 @@ bool McpTools::HasTavilyApiKey() { return !LoadTavilyApiKey().empty(); }
 
 bool McpTools::HasBochaApiKey() { return !LoadBochaApiKey().empty(); }
 
-bool McpTools::HasWebSearchProvider() { return HasBochaApiKey() || HasTavilyApiKey(); }
+bool McpTools::HasDeepSeekApiKey() { return !LoadDeepSeekApiKey().empty(); }
+
+bool McpTools::HasWebSearchProvider() {
+    return HasDeepSeekApiKey() || HasBochaApiKey() || HasTavilyApiKey();
+}
 
 esp_err_t McpTools::SaveTavilyApiKey(const std::string& key) {
     const bool was_configured = HasWebSearchProvider();
@@ -230,6 +294,15 @@ esp_err_t McpTools::SaveTavilyApiKey(const std::string& key) {
 esp_err_t McpTools::SaveBochaApiKey(const std::string& key) {
     const bool was_configured = HasWebSearchProvider();
     const auto result = StoreApiKey(kBochaApiKeyNvsKey, key, kBochaApiKeyMaxLength);
+    if (result == ESP_OK && was_configured != HasWebSearchProvider()) {
+        SetWebSearchToolEnabled(McpServer::GetInstance(), HasWebSearchProvider());
+    }
+    return result;
+}
+
+esp_err_t McpTools::SaveDeepSeekApiKey(const std::string& key) {
+    const bool was_configured = HasWebSearchProvider();
+    const auto result = StoreApiKey(kDeepSeekApiKeyNvsKey, key, kDeepSeekApiKeyMaxLength);
     if (result == ESP_OK && was_configured != HasWebSearchProvider()) {
         SetWebSearchToolEnabled(McpServer::GetInstance(), HasWebSearchProvider());
     }

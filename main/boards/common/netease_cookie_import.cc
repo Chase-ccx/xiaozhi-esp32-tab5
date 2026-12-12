@@ -215,7 +215,7 @@ bool ImportSearchKey(std::string* error, int timeout_ms) {
         for (auto& c : head) {
             c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         }
-        if (head == "bocha" || head == "tavily") {
+        if (head == "bocha" || head == "tavily" || head == "deepseek") {
             provider = head;
             key = Trim(body.substr(colon + 1));
         }
@@ -227,8 +227,14 @@ bool ImportSearchKey(std::string* error, int timeout_ms) {
         return false;
     }
 
-    const esp_err_t err = provider == "tavily" ? McpTools::SaveTavilyApiKey(key)
-                                               : McpTools::SaveBochaApiKey(key);
+    esp_err_t err;
+    if (provider == "tavily") {
+        err = McpTools::SaveTavilyApiKey(key);
+    } else if (provider == "deepseek") {
+        err = McpTools::SaveDeepSeekApiKey(key);
+    } else {
+        err = McpTools::SaveBochaApiKey(key);
+    }
     if (err != ESP_OK) {
         *error = std::string("保存密钥失败：") + esp_err_to_name(err);
         return false;
