@@ -1,6 +1,7 @@
 #ifndef _TAB5_AUDIO_CODEC_H
 #define _TAB5_AUDIO_CODEC_H
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -40,6 +41,17 @@ private:
     // 再被 DSP 里固定的 +6dB 补偿抵消，听感上就是"60% 和 80% 一样响"。
     float sw_gain_ = 1.0f;
     std::vector<int16_t> sw_buffer_;
+
+    // 软件回声参考：本板 TDM 第 2 通道实测恒为 0（没有硬件回环），AEC 拿不到
+    // 自己的播放信号就等于没开。把真正送进喇叭的 PCM 留一份环形缓冲，读麦克风时
+    // 延迟一小段填回参考通道，AEC 才有东西可减。
+    static constexpr size_t kRefRingFrames = 24000;  // 1s @ 24kHz
+    static constexpr int kRefDelayFrames = 720;      // 30ms
+    std::vector<int16_t> ref_ring_ = std::vector<int16_t>(kRefRingFrames, 0);
+    std::atomic<size_t> ref_wpos_{0};
+
+    void PushReference(const int16_t* pcm, int samples);
+    void InjectReference(int16_t* dest, int samples);
 
     void UpdateSwGain(int volume);
     void ApplySoftwareVolume(const int16_t* in, int16_t* out, int samples);
