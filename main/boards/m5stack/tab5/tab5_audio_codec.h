@@ -48,6 +48,7 @@ private:
     static constexpr size_t kRefRingFrames = 24000;  // 1s @ 24kHz
     static constexpr int kRefDelayFrames = 720;      // 30ms
     std::vector<int16_t> ref_ring_ = std::vector<int16_t>(kRefRingFrames, 0);
+    std::vector<int16_t> raw4_;  // 4 槽原始帧（诊断 TDM 映射用）
     std::atomic<size_t> ref_wpos_{0};
 
     void PushReference(const int16_t* pcm, int samples);
