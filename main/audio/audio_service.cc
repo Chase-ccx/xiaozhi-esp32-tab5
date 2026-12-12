@@ -199,10 +199,24 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
         codec_->EnableInput(true);
     }
 
+    static int read_seq = 0;
+    const int read_id = ++read_seq;
     if (codec_->input_sample_rate() != sample_rate) {
         data.resize(samples * codec_->input_sample_rate() / sample_rate * codec_->input_channels());
+        if (read_id == 1 || read_id % 500 == 0) {
+            ESP_LOGI(TAG, "DIAG read#%d enter: need=%d frames ch=%d rate=%d->%d in_en=%d out_en=%d",
+                     read_id, (int)data.size(), codec_->input_channels(),
+                     codec_->input_sample_rate(), sample_rate,
+                     (int)codec_->input_enabled(), (int)codec_->output_enabled());
+        }
         if (!codec_->InputData(data)) {
+            if (read_id == 1 || read_id % 50 == 0) {
+                ESP_LOGW(TAG, "DIAG read#%d InputData FAILED", read_id);
+            }
             return false;
+        }
+        if (read_id == 1 || read_id % 500 == 0) {
+            ESP_LOGI(TAG, "DIAG read#%d got data", read_id);
         }
         if (input_resampler_ != nullptr) {
             std::lock_guard<std::mutex> lock(input_resampler_mutex_);
@@ -220,6 +234,11 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     } else {
         data.resize(samples * codec_->input_channels());
         if (!codec_->InputData(data)) {
+            static int fail_count = 0;
+            if (++fail_count % 50 == 1) {
+                ESP_LOGW(TAG, "DIAG InputData failed x%d (input_enabled=%d ch=%d)",
+                         fail_count, (int)codec_->input_enabled(), codec_->input_channels());
+            }
             return false;
         }
     }
@@ -227,6 +246,34 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
     /* Update the last input time */
     last_input_time_ = std::chrono::steady_clock::now();
     debug_statistics_.input_count++;
+
+    // --- DIAG: mic / reference level, logged every ~2s (temporary) ---
+    {
+        static int64_t sum0 = 0, sum1 = 0;
+        static int cnt = 0;
+        static int64_t last_ms = 0;
+        const int ch = codec_->input_channels();
+        if (!data.empty() && ch > 0) {
+            const size_t n = data.size() / ch;
+            for (size_t i = 0; i < n; ++i) {
+                int v = data[i * ch];
+                sum0 += v < 0 ? -v : v;
+                if (ch > 1) {
+                    int r = data[i * ch + 1];
+                    sum1 += r < 0 ? -r : r;
+                }
+            }
+            cnt += (int)n;
+        }
+        int64_t now = esp_timer_get_time() / 1000;
+        if (cnt > 0 && now - last_ms >= 2000) {
+            ESP_LOGI(TAG, "DIAG level mic=%d ref=%d (mean abs, 0-32767) ch=%d",
+                     cnt ? (int)(sum0 / cnt) : 0, cnt ? (int)(sum1 / cnt) : 0, ch);
+            sum0 = sum1 = 0;
+            cnt = 0;
+            last_ms = now;
+        }
+    }
 
 #if CONFIG_USE_AUDIO_DEBUGGER
     // 音频调试：发送原始音频数据
@@ -308,6 +355,11 @@ void AudioService::AudioInputTask() {
 
         /* Feed the selected audio engine */
         if (bits & (AS_EVENT_WAKE_WORD_RUNNING | AS_EVENT_AUDIO_PROCESSOR_RUNNING)) {
+            static int feed_seq = 0;
+            if (++feed_seq == 1 || feed_seq % 500 == 0) {
+                ESP_LOGI(TAG, "DIAG feed#%d bits=0x%x in_en=%d", feed_seq, (unsigned)bits,
+                         (int)codec_->input_enabled());
+            }
             int samples = 160;  // 10ms
             std::vector<int16_t> data;
             if (ReadAudioData(data, 16000, samples)) {
