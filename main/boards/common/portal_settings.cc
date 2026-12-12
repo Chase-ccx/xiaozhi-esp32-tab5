@@ -539,39 +539,9 @@ SaveResult SaveSleep(const Values& submitted) {
     }
     return StorageError(result);
 }
-}  // namespace
-
-std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
+std::vector<wifi_config::Group> MakeSearchGroups() {
     using namespace wifi_config;
     return {
-        {.id = "ota",
-         .title = "OTA",
-         .fields = {{.id = "ota_url", .label = "Custom OTA URL",
-                     .help = "Leave blank to use the default OTA server.",
-                     .max_length = Ota::kMaxUrlLength}},
-         .translations = kOtaTranslations,
-         .load = [] {
-             Settings settings("wifi", false);
-             auto url = settings.GetString("ota_url");
-             if (!Ota::IsValidUrl(url)) {
-                 url.clear();
-             }
-             return Values{{"ota_url", std::move(url)}};
-         },
-         .save = SaveOta},
-        {.id = "sleep",
-         .title = "Sleep mode",
-         .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
-         .fields = {
-             {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
-             {.id = "dim", .type = FieldType::Integer, .label = "Screen dim after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-             {.id = "off", .type = FieldType::Integer, .label = "Power off after", .unit = "min",
-              .min = 0, .max = 1440, .enabled_by = "enabled"},
-         },
-         .translations = kSleepTranslations,
-         .load = LoadSleep,
-         .save = SaveSleep},
         {.id = "tavily",
          .title = "Tavily",
          .fields = {{.id = "api_key",
@@ -600,19 +570,61 @@ std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
                  return Values{{"api_key", std::string(configured ? kBochaKeyPlaceholder : "")}};
              },
          .save = SaveBochaKey},
-         {.id = "deepseek",
-          .title = "DeepSeek",
-          .fields = {{.id = "api_key",
-                      .label = "DeepSeek API Key",
-                      .help = "Enter a key to enable DeepSeek search. Clear the key to disable it.",
-                      .max_length = McpTools::kDeepSeekApiKeyMaxLength,
-                      .clearable = true}},
-          .translations = kDeepSeekTranslations,
-          .load =
-              [] {
-                  const bool configured = McpTools::HasDeepSeekApiKey();
-                  return Values{{"api_key", std::string(configured ? kDeepSeekKeyPlaceholder : "")}};
-              },
-          .save = SaveDeepSeekKey},
+        {.id = "deepseek",
+         .title = "DeepSeek",
+         .fields = {{.id = "api_key",
+                     .label = "DeepSeek API Key",
+                     .help = "Enter a key to enable DeepSeek search. Clear the key to disable it.",
+                     .max_length = McpTools::kDeepSeekApiKeyMaxLength,
+                     .clearable = true}},
+         .translations = kDeepSeekTranslations,
+         .load =
+             [] {
+                 const bool configured = McpTools::HasDeepSeekApiKey();
+                 return Values{{"api_key", std::string(configured ? kDeepSeekKeyPlaceholder : "")}};
+             },
+         .save = SaveDeepSeekKey},
     };
+}
+
+}  // namespace
+
+std::vector<wifi_config::Group> MakeXiaozhiPortalSettings() {
+    using namespace wifi_config;
+    std::vector<Group> groups = {
+        {.id = "ota",
+         .title = "OTA",
+         .fields = {{.id = "ota_url", .label = "Custom OTA URL",
+                     .help = "Leave blank to use the default OTA server.",
+                     .max_length = Ota::kMaxUrlLength}},
+         .translations = kOtaTranslations,
+         .load = [] {
+             Settings settings("wifi", false);
+             auto url = settings.GetString("ota_url");
+             if (!Ota::IsValidUrl(url)) {
+                 url.clear();
+             }
+             return Values{{"ota_url", std::move(url)}};
+         },
+         .save = SaveOta},
+        {.id = "sleep",
+         .title = "Sleep mode",
+         .help = "Leave a timer blank to use the board default. Enter 0 to disable that timer.",
+         .fields = {
+             {.id = "enabled", .type = FieldType::Boolean, .label = "Sleep mode"},
+             {.id = "dim", .type = FieldType::Integer, .label = "Screen dim after", .unit = "min",
+              .min = 0, .max = 1440, .enabled_by = "enabled"},
+             {.id = "off", .type = FieldType::Integer, .label = "Power off after", .unit = "min",
+              .min = 0, .max = 1440, .enabled_by = "enabled"},
+         },
+         .translations = kSleepTranslations,
+         .load = LoadSleep,
+         .save = SaveSleep},
+    };
+    // 搜索密钥组拆到 MakeSearchGroups()：全部组塞进一个函数初始化列表，
+    // 栈帧会超过 -Werror=frame-larger-than=1536 的限制。
+    for (const auto& group : MakeSearchGroups()) {
+        groups.push_back(group);
+    }
+    return groups;
 }
