@@ -290,17 +290,18 @@ void Tab5AudioCodec::EnableInput(bool enable) {
         esp_codec_dev_sample_info_t fs = {
             .bits_per_sample = 16,
             .channel = 4,
-            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0),
+            .channel_mask = ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1) |
+                            ESP_CODEC_DEV_MAKE_CHANNEL_MASK(2) | ESP_CODEC_DEV_MAKE_CHANNEL_MASK(3),
             .sample_rate = (uint32_t)output_sample_rate_,
             .mclk_multiple = 0,
         };
-        if (input_reference_) {
-            fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
-        }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
+        esp_codec_dev_set_in_mute(input_dev_, false);
         ESP_LOGI(TAG, "DIAG input open: ch=%d mask=0x%02x rate=%d",
                  (int)fs.channel, (unsigned)fs.channel_mask, (int)fs.sample_rate);
-        ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
+        for (int ch = 0; ch < 4; ++ch) {
+            esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(ch), input_gain_);
+        }
     } else {
         ESP_LOGI(TAG, "DIAG input close");
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
@@ -345,10 +346,63 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
 }
 
 int Tab5AudioCodec::Read(int16_t* dest, int samples) {
-    if (input_enabled_) {
-        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
+    if (!input_enabled_) {
+        return samples;
     }
+    const int frames = samples / 2;
+    if (static_cast<int>(raw4_.size()) < samples * 2) {
+        raw4_.resize(samples * 2);
+    }
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)raw4_.data(), samples * 2 * sizeof(int16_t)));
+
+    int64_t acc[4] = {0, 0, 0, 0};
+    for (int i = 0; i < frames; ++i) {
+        for (int ch = 0; ch < 4; ++ch) {
+            const int16_t v = raw4_[i * 4 + ch];
+            acc[ch] += (v < 0) ? -v : v;
+        }
+    }
+    static uint32_t slot_log_count = 0;
+    if (++slot_log_count % 100 == 0 && frames > 0) {
+        ESP_LOGI(TAG, "DIAG slots: s0=%d s1=%d s2=%d s3=%d (mean abs)",
+                 (int)(acc[0] / frames), (int)(acc[1] / frames), (int)(acc[2] / frames), (int)(acc[3] / frames));
+    }
+
+    for (int i = 0; i < frames; ++i) {
+        dest[i * 2] = raw4_[i * 4];
+        dest[i * 2 + 1] = raw4_[i * 4 + 1];
+    }
+    InjectReference(dest, samples);
     return samples;
+}
+
+void Tab5AudioCodec::PushReference(const int16_t* pcm, int samples) {
+    if (pcm == nullptr || samples <= 0) {
+        return;
+    }
+    size_t pos = ref_wpos_.load(std::memory_order_relaxed);
+    for (int i = 0; i < samples; ++i) {
+        ref_ring_[pos] = pcm[i];
+        if (++pos >= kRefRingFrames) {
+            pos = 0;
+        }
+    }
+    ref_wpos_.store(pos, std::memory_order_release);
+}
+
+void Tab5AudioCodec::InjectReference(int16_t* dest, int samples) {
+    if (dest == nullptr || input_channels_ != 2 || samples < 2) {
+        return;
+    }
+    const size_t wpos = ref_wpos_.load(std::memory_order_acquire);
+    size_t idx = (wpos + kRefRingFrames - kRefDelayFrames) % kRefRingFrames;
+    const int frames = samples / 2;
+    for (int i = 0; i < frames; ++i) {
+        dest[i * 2 + 1] = ref_ring_[idx];
+        if (++idx >= kRefRingFrames) {
+            idx = 0;
+        }
+    }
 }
 
 int Tab5AudioCodec::Write(const int16_t* data, int samples) {
@@ -382,6 +436,7 @@ int Tab5AudioCodec::Write(const int16_t* data, int samples) {
         ApplySoftwareVolume(pcm, sw_buffer_.data(), samples);
         pcm = sw_buffer_.data();
     }
+    PushReference(pcm, samples);
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)pcm, samples * sizeof(int16_t)));
     return samples;
 }
