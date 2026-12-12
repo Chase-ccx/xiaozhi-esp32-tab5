@@ -298,8 +298,11 @@ void Tab5AudioCodec::EnableInput(bool enable) {
             fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
         }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
+        ESP_LOGI(TAG, "DIAG input open: ch=%d mask=0x%02x rate=%d",
+                 (int)fs.channel, (unsigned)fs.channel_mask, (int)fs.sample_rate);
         ESP_ERROR_CHECK(esp_codec_dev_set_in_channel_gain(input_dev_, ESP_CODEC_DEV_MAKE_CHANNEL_MASK(0), input_gain_));
     } else {
+        ESP_LOGI(TAG, "DIAG input close");
         ESP_ERROR_CHECK(esp_codec_dev_close(input_dev_));
     }
     AudioCodec::EnableInput(enable);
@@ -319,6 +322,7 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
             .mclk_multiple = 0,
         };
         ESP_ERROR_CHECK(esp_codec_dev_open(output_dev_, &fs));
+        ESP_LOGI(TAG, "DIAG output open: ch=%d rate=%d", (int)fs.channel, (int)fs.sample_rate);
         ConfigureEs8388AnalogStage();
         // 硬件通道固定 0dB：音量由 Write() 里的软件增益控制，见 SetOutputVolume()。
         ESP_ERROR_CHECK(esp_codec_dev_set_out_vol(output_dev_, 100));
@@ -334,6 +338,7 @@ void Tab5AudioCodec::EnableOutput(bool enable) {
     } else {
         // 注意：这里不关闭 DSP。句柄留着，下次 EnableOutput(true) 直接复用；
         // 生命周期由析构函数负责。
+        ESP_LOGI(TAG, "DIAG output close");
         ESP_ERROR_CHECK(esp_codec_dev_close(output_dev_));
     }
     AudioCodec::EnableOutput(enable);
