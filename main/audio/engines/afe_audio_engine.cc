@@ -386,10 +386,14 @@ void AfeAudioEngine::ApplyAfeControls() {
     EventBits_t bits = xEventGroupGetBits(event_group_);
     if (wake_detector_ == WakeDetector::kWakeNet) {
         if (bits & kWakeWordEnabled) {
+            ESP_LOGW(TAG, "DIAG ApplyAfeControls: enable_wakenet (bits=0x%x)", (unsigned)bits);
             afe_iface_->enable_wakenet(afe_data_);
         } else {
+            ESP_LOGW(TAG, "DIAG ApplyAfeControls: disable_wakenet (bits=0x%x)", (unsigned)bits);
             afe_iface_->disable_wakenet(afe_data_);
         }
+    } else {
+        ESP_LOGW(TAG, "DIAG ApplyAfeControls: detector=%d (not WakeNet)", (int)wake_detector_);
     }
     if (codec_->input_reference()) {
         const bool enable_aec = (bits & kWakeWordEnabled) ||
@@ -464,8 +468,9 @@ void AfeAudioEngine::HandleWakeWordResult(const afe_fetch_result_t* result) {
     static int last_vad = -1;
     fetch_count++;
     if (fetch_count % 500 == 0) {
-        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d", (unsigned)fetch_count,
-                 (int)result->wakeup_state, (int)result->vad_state);
+        ESP_LOGI(TAG, "AFE alive: fetches=%u wake_state=%d vad=%d bits=0x%x", (unsigned)fetch_count,
+                 (int)result->wakeup_state, (int)result->vad_state,
+                 (unsigned)xEventGroupGetBits(event_group_));
     }
     if ((int)result->vad_state != last_vad) {
         last_vad = (int)result->vad_state;
