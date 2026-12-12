@@ -130,7 +130,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
         return false;
     }
 
-    afe_config->aec_init = codec_->input_reference();
+    afe_config->aec_init = false;  // TEMP experiment: AEC with a silent reference may starve wakenet
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
     afe_config->ns_init = false;
@@ -398,11 +398,8 @@ void AfeAudioEngine::ApplyAfeControls() {
     if (codec_->input_reference()) {
         const bool enable_aec = (bits & kWakeWordEnabled) ||
                                 (device_aec_enabled_.load() && (bits & kVoiceProcessingEnabled));
-        if (enable_aec) {
-            afe_iface_->enable_aec(afe_data_);
-        } else {
-            afe_iface_->disable_aec(afe_data_);
-        }
+        (void)enable_aec;
+        afe_iface_->disable_aec(afe_data_);  // TEMP experiment
     }
 }
 
